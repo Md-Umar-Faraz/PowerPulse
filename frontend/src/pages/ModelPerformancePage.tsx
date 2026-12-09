@@ -134,6 +134,7 @@ export function ModelPerformancePage() {
         subtitle="Metrics loaded directly from PostgreSQL model_evaluations"
         action={
           <select
+            aria-label="Select comparison metric"
             value={metric}
             onChange={(e) => setMetric(e.target.value as MetricKey)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -154,6 +155,7 @@ export function ModelPerformancePage() {
         subtitle={`${filteredEvaluations.length} evaluation rows`}
         action={
           <select
+            aria-label="Filter evaluations by model"
             value={modelFilter}
             onChange={(e) => setModelFilter(e.target.value as 'ALL' | 'GradientBoosting' | 'RandomForest')}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"

@@ -9,6 +9,7 @@ import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
+import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
 
 export function ForecastHistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -27,6 +28,7 @@ export function ForecastHistoryPage() {
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [detailError, setDetailError] = useState<NormalizedApiError | null>(null)
   const [selectedRun, setSelectedRun] = useState<ForecastRunResponse | null>(null)
+  const [detailRetryCount, setDetailRetryCount] = useState(0)
 
   const loadRuns = useCallback(async (qModel: string, qOffset: number) => {
     setLoadingList(true)
@@ -85,7 +87,7 @@ export function ForecastHistoryPage() {
     return () => {
       active = false
     }
-  }, [selectedRunId])
+  }, [selectedRunId, detailRetryCount])
 
   const handleSelectRun = (runId: string) => {
     setSelectedRunId(runId)
@@ -111,6 +113,7 @@ export function ForecastHistoryPage() {
           subtitle={`${total} total run(s)`}
           action={
             <select
+              aria-label="Filter forecast runs by model"
               value={modelFilter}
               onChange={(e) => {
                 setOffset(0)
@@ -174,19 +177,21 @@ export function ForecastHistoryPage() {
                 <div className="flex gap-1.5">
                   <button
                     type="button"
+                    aria-label="Previous page"
                     disabled={offset === 0}
                     onClick={() => setOffset(Math.max(0, offset - limit))}
                     className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
-                    <ChevronLeft className="h-4 w-4" />
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
+                    aria-label="Next page"
                     disabled={offset + limit >= total}
                     onClick={() => setOffset(offset + limit)}
                     className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
-                    <ChevronRight className="h-4 w-4" />
+                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -197,7 +202,13 @@ export function ForecastHistoryPage() {
 
       {/* Right: Run Detail */}
       <div className="space-y-6 xl:col-span-7">
-        {detailError && <ErrorBanner message={detailError.message} code={detailError.code} />}
+        {detailError && (
+          <ErrorBanner
+            message={detailError.message}
+            code={detailError.code}
+            onRetry={() => setDetailRetryCount((c) => c + 1)}
+          />
+        )}
         {loadingDetail ? (
           <LoadingState message="Loading 24-hour forecast predictions..." />
         ) : selectedRun ? (
@@ -247,32 +258,7 @@ export function ForecastHistoryPage() {
             </Card>
 
             <Card title="24 Hourly Predictions">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                    <tr>
-                      <th className="pb-2.5 font-medium">Horizon</th>
-                      <th className="pb-2.5 font-medium">Target Hour</th>
-                      <th className="pb-2.5 text-right font-medium">Predicted (kWh)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {selectedRun.points.map((pt) => (
-                      <tr key={pt.horizon_hours}>
-                        <td className="py-1.5">
-                          <Badge variant="slate">{pt.horizon}</Badge>
-                        </td>
-                        <td className="py-1.5 font-mono text-slate-800 dark:text-slate-200">
-                          {formatNaiveTimestamp(pt.target_hour)}
-                        </td>
-                        <td className="py-1.5 text-right font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {pt.predicted_energy_kwh.toFixed(4)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ForecastPointsTable points={selectedRun.points} valueHeader="Predicted (kWh)" compact />
             </Card>
           </>
         ) : (

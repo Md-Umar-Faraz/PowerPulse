@@ -13,6 +13,7 @@ import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
+import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
 
 const ORIGIN_PRESETS = [
   { label: 'Latest Valid (2010-11-26 20:00)', value: '2010-11-26T20:00' },
@@ -119,7 +120,7 @@ export function EnergyForecastPage() {
     <div className="space-y-6">
       <Card
         title="Generate 24-Hour Consumption Forecast"
-        subtitle="Select a historical forecast origin T (requires 168 contiguous valid hours [T-167h .. T]) and ML model family"
+        subtitle="Select a historical forecast origin T within the UCI dataset (2006-12-16 17:00 to 2010-11-26 21:00). Requires 168 contiguous hours of historical input data [T-167h .. T]; predictions reflect trained ML model evaluation, not live utility telemetry."
       >
         <form onSubmit={handleGenerate} noValidate className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -134,22 +135,28 @@ export function EnergyForecastPage() {
                 id="forecast-origin-input"
                 type="datetime-local"
                 value={origin}
+                aria-invalid={Boolean(validationError) || undefined}
+                aria-describedby={validationError ? 'forecast-origin-error' : undefined}
                 onChange={(e) => {
                   setOrigin(e.target.value)
                   if (validationError) setValidationError(null)
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+              <label
+                htmlFor="forecast-model-select"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+              >
                 ML Model Family
               </label>
               <select
+                id="forecast-model-select"
                 value={model}
                 onChange={(e) => setModel(e.target.value as ForecastModelOption)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               >
                 <option value="auto">Auto (Selected: {selectedDefault})</option>
                 <option value="GradientBoosting">GradientBoosting (24 horizons)</option>
@@ -206,10 +213,12 @@ export function EnergyForecastPage() {
       )}
 
       {validationError && (
-        <ErrorBanner
-          title="Invalid Forecast Origin"
-          message={validationError}
-        />
+        <div id="forecast-origin-error">
+          <ErrorBanner
+            title="Invalid Forecast Origin"
+            message={validationError}
+          />
+        </div>
       )}
 
       {error && (
@@ -223,7 +232,7 @@ export function EnergyForecastPage() {
       {forecast ? (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card className="p-0">
+            <Card>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Run ID</p>
               <p className="mt-1 truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
                 {forecast.run_id}
@@ -291,32 +300,7 @@ export function EnergyForecastPage() {
           </Card>
 
           <Card title="Hourly Forecast Breakdown (All 24 Horizons)">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <tr>
-                    <th className="pb-2.5 font-medium">Horizon</th>
-                    <th className="pb-2.5 font-medium">Target Hour</th>
-                    <th className="pb-2.5 text-right font-medium">Predicted Consumption (kWh)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {forecast.points.map((pt) => (
-                    <tr key={pt.horizon_hours}>
-                      <td className="py-2">
-                        <Badge variant="slate">{pt.horizon}</Badge>
-                      </td>
-                      <td className="py-2 font-mono text-slate-800 dark:text-slate-200">
-                        {formatNaiveTimestamp(pt.target_hour)}
-                      </td>
-                      <td className="py-2 text-right font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                        {pt.predicted_energy_kwh.toFixed(4)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ForecastPointsTable points={forecast.points} valueHeader="Predicted Consumption (kWh)" />
           </Card>
         </>
       ) : (

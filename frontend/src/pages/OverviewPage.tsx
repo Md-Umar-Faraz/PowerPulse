@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Activity, ArrowRight, Cpu, Gauge, Lock, Zap } from 'lucide-react'
+import { Activity, ArrowRight, Cpu, Gauge, Info, Lock, Zap } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -118,12 +118,26 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+        <Info className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <span>
+          <strong className="font-semibold text-slate-900 dark:text-white">
+            Historical UCI household dataset
+          </strong>{' '}
+          — December 2006 to November 2010 (2006-12-16 17:00 to 2010-11-26 21:00). Values reflect archived household measurements, not live electricity monitoring.
+        </span>
+      </div>
+
       {/* KPI Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="Latest Recorded Load"
+          label="Latest Historical Observation"
           value={formatKwh(latestObs?.energy_kwh)}
-          helper={latestObs ? `Origin: ${formatNaiveTimestamp(latestObs.timestamp)}` : undefined}
+          helper={
+            latestObs
+              ? `Dataset end: ${formatNaiveTimestamp(latestObs.timestamp)}`
+              : undefined
+          }
           icon={Zap}
           accent="emerald"
         />

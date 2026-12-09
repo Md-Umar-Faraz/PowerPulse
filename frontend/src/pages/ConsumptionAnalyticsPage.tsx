@@ -169,7 +169,7 @@ export function ConsumptionAnalyticsPage() {
                 setStart(e.target.value)
                 if (validationError) setValidationError(null)
               }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
           <div>
@@ -187,17 +187,21 @@ export function ConsumptionAnalyticsPage() {
                 setEnd(e.target.value)
                 if (validationError) setValidationError(null)
               }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+            <label
+              htmlFor="consumption-page-size"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
               Page Size
             </label>
             <select
+              id="consumption-page-size"
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             >
               <option value={48}>48 hours (2 days)</option>
               <option value={168}>168 hours (7 days)</option>
@@ -282,19 +286,21 @@ export function ConsumptionAnalyticsPage() {
                 </span>
                 <button
                   type="button"
+                  aria-label="Previous page"
                   disabled={offset === 0}
                   onClick={() => handlePage(Math.max(0, offset - limit))}
                   className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
-                  <ChevronLeft className="h-4 w-4" />
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Next page"
                   disabled={offset + limit >= total}
                   onClick={() => handlePage(offset + limit)}
                   className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
-                  <ChevronRight className="h-4 w-4" />
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             }

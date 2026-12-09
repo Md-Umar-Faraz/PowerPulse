@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { BarChart3, Eye, EyeOff, Loader2, LogIn, Moon, Sun } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -13,11 +13,17 @@ interface LocationState {
   }
 }
 
+type LoginField = 'email' | 'password'
+
 export function LoginPage() {
   const { login } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const location = useLocation()
+
+  useEffect(() => {
+    document.title = 'PowerPulse — Sign In'
+  }, [])
 
   const state = location.state as LocationState | null
   const redirectTo = state?.from ? `${state.from.pathname}${state.from.search ?? ''}` : '/'
@@ -26,21 +32,25 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [errorField, setErrorField] = useState<LoginField | null>(null)
   const [apiError, setApiError] = useState<NormalizedApiError | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setValidationError(null)
+    setErrorField(null)
     setApiError(null)
 
     const trimmedEmail = email.trim().toLowerCase()
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail)) {
       setValidationError('Please enter a valid email address.')
+      setErrorField('email')
       return
     }
     if (!password) {
       setValidationError('Please enter your password.')
+      setErrorField('password')
       return
     }
 
@@ -68,14 +78,18 @@ export function LoginPage() {
           aria-label="Toggle color theme"
           className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
         >
-          {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+          {theme === 'dark' ? (
+            <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
+          ) : (
+            <Moon className="h-4 w-4" aria-hidden="true" />
+          )}
         </button>
       </div>
 
       <div className="mx-auto w-full max-w-md">
         <div className="mb-8 flex flex-col items-center text-center">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
-            <BarChart3 className="h-6 w-6" />
+            <BarChart3 className="h-6 w-6" aria-hidden="true" />
           </div>
           <h1 className="mt-4 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
             Sign in to PowerPulse
@@ -87,7 +101,7 @@ export function LoginPage() {
 
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           {validationError && (
-            <div className="mb-4">
+            <div id="login-validation-error" className="mb-4">
               <ErrorBanner title="Validation Error" message={validationError} />
             </div>
           )}
@@ -110,8 +124,18 @@ export function LoginPage() {
                 type="email"
                 autoComplete="email"
                 required
+                aria-invalid={errorField === 'email' || undefined}
+                aria-describedby={
+                  validationError && errorField === 'email' ? 'login-validation-error' : undefined
+                }
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  if (errorField === 'email') {
+                    setErrorField(null)
+                    setValidationError(null)
+                  }
+                }}
                 placeholder="you@example.com"
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
@@ -130,8 +154,18 @@ export function LoginPage() {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   required
+                  aria-invalid={errorField === 'password' || undefined}
+                  aria-describedby={
+                    validationError && errorField === 'password' ? 'login-validation-error' : undefined
+                  }
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (errorField === 'password') {
+                      setErrorField(null)
+                      setValidationError(null)
+                    }
+                  }}
                   placeholder="Enter your password"
                   className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
@@ -141,7 +175,11 @@ export function LoginPage() {
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
                 >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
                 </button>
               </div>
             </div>
@@ -153,12 +191,12 @@ export function LoginPage() {
             >
               {submitting ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   Signing in...
                 </>
               ) : (
                 <>
-                  <LogIn className="h-4 w-4" />
+                  <LogIn className="h-4 w-4" aria-hidden="true" />
                   Sign In
                 </>
               )}

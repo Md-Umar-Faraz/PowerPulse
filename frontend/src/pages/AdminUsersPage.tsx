@@ -98,6 +98,11 @@ export function AdminUsersPage() {
                     <td className="py-2.5 text-right">
                       <button
                         type="button"
+                        aria-label={
+                          u.role === 'admin'
+                            ? `Set ${u.full_name} (${u.email}) role to user`
+                            : `Promote ${u.full_name} (${u.email}) to admin`
+                        }
                         disabled={isSelf || updatingId === u.id}
                         onClick={() => handleToggleRole(u)}
                         className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"

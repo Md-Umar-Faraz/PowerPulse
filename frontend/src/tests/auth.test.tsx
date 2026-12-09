@@ -221,7 +221,7 @@ describe('PowerPulse Frontend Authentication', () => {
     )
 
     expect(await screen.findByTestId('auth-state')).toHaveTextContent('jane@powerpulse.local')
-    expect(await screen.findByText(/latest recorded load/i)).toBeInTheDocument()
+    expect(await screen.findByText(/latest historical observation/i)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Do Logout' }))
     await waitFor(() => {
