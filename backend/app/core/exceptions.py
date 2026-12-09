@@ -59,3 +59,23 @@ class ModelArtifactError(PowerPulseError):
 class DatabaseUnavailableError(PowerPulseError):
     status_code = 503
     code = "database_unavailable"
+
+
+class AuthenticationError(PowerPulseError):
+    status_code = 401
+    code = "authentication_failed"
+
+
+class AuthorizationError(PowerPulseError):
+    status_code = 403
+    code = "forbidden"
+
+
+class ConflictError(PowerPulseError):
+    status_code = 409
+    code = "conflict"
+
+
+class UserNotFoundError(PowerPulseError):
+    status_code = 404
+    code = "user_not_found"

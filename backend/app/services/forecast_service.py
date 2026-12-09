@@ -5,15 +5,16 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import (
+    AuthorizationError,
     InvalidModelError,
     ModelArtifactError,
     RunNotFoundError,
 )
-from app.db.models import ForecastPoint, ForecastRun
+from app.db.models import ForecastPoint, ForecastRun, User
 from app.ml.feature_builder import build_all_horizon_features_from_db
 from app.ml.model_registry import HORIZONS, SUPPORTED_MODELS, ModelRegistry
 from app.schemas.forecast import (
@@ -29,6 +30,7 @@ from app.services.metrics_service import get_selected_model_name
 def _to_run_response(run: ForecastRun, selected_model: str) -> ForecastRunResponse:
     return ForecastRunResponse(
         run_id=run.id,
+        user_id=run.user_id,
         model_name=run.model_name,
         is_selected_default=(run.model_name == selected_model),
         forecast_origin=run.forecast_origin,
@@ -54,6 +56,7 @@ def generate_forecast(
     *,
     forecast_origin: datetime | None = None,
     requested_model: str = "auto",
+    user_id: uuid.UUID | None = None,
 ) -> ForecastRunResponse:
     """Build features, run 24-horizon inference, and atomically persist the forecast run."""
     selected_model = get_selected_model_name(db)
@@ -98,6 +101,7 @@ def generate_forecast(
 
     # Persist run + 24 points atomically in a single transaction
     run = ForecastRun(
+        user_id=user_id,
         model_name=model_name,
         forecast_origin=origin,
         horizon_count=len(predictions),
@@ -127,17 +131,25 @@ def generate_forecast(
 def list_forecast_runs(
     db: Session,
     *,
+    current_user: User | None = None,
     model_name: str | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> ForecastRunListResponse:
-    """List persisted forecast runs with pagination."""
+    """List persisted forecast runs scoped by user role and ownership."""
     if model_name is not None and model_name not in SUPPORTED_MODELS:
         raise InvalidModelError(
             f"Unsupported model '{model_name}'. Expected one of {SUPPORTED_MODELS}."
         )
 
     filters = []
+    if current_user is not None and current_user.role != "admin":
+        filters.append(
+            or_(
+                ForecastRun.user_id == current_user.id,
+                (ForecastRun.user_id.is_(None) & (ForecastRun.source == "seeded")),
+            )
+        )
     if model_name is not None:
         filters.append(ForecastRun.model_name == model_name)
 
@@ -160,6 +172,7 @@ def list_forecast_runs(
         items=[
             ForecastRunSummary(
                 run_id=r.id,
+                user_id=r.user_id,
                 model_name=r.model_name,
                 forecast_origin=r.forecast_origin,
                 horizon_count=r.horizon_count,
@@ -172,8 +185,13 @@ def list_forecast_runs(
     )
 
 
-def get_forecast_run(db: Session, run_id: uuid.UUID) -> ForecastRunResponse:
-    """Retrieve a single persisted forecast run and its 24 points."""
+def get_forecast_run(
+    db: Session,
+    run_id: uuid.UUID,
+    *,
+    current_user: User | None = None,
+) -> ForecastRunResponse:
+    """Retrieve a single persisted forecast run, enforcing ownership for non-admin users."""
     run = db.scalar(
         select(ForecastRun)
         .options(selectinload(ForecastRun.points))
@@ -181,6 +199,12 @@ def get_forecast_run(db: Session, run_id: uuid.UUID) -> ForecastRunResponse:
     )
     if run is None:
         raise RunNotFoundError(f"Forecast run '{run_id}' was not found.")
+
+    if current_user is not None and current_user.role != "admin":
+        is_owner = run.user_id == current_user.id
+        is_public_seeded = run.user_id is None and run.source == "seeded"
+        if not (is_owner or is_public_seeded):
+            raise AuthorizationError("You do not have permission to access this forecast run.")
 
     selected_model = get_selected_model_name(db)
     return _to_run_response(run, selected_model)

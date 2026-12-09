@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Activity, ArrowRight, Cpu, Gauge, Zap } from 'lucide-react'
+import { Activity, ArrowRight, Cpu, Gauge, Lock, Zap } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import type {
   ConsumptionRecord,
   ForecastRunResponse,
@@ -17,6 +18,7 @@ import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback
 import { EnergyChart } from '../components/charts/EnergyChart'
 
 export function OverviewPage() {
+  const { isAuthenticated, isLoading: authLoading } = useAuth()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<NormalizedApiError | null>(null)
 
@@ -27,40 +29,51 @@ export function OverviewPage() {
   const [latestForecast, setLatestForecast] = useState<ForecastRunResponse | null>(null)
 
   const loadOverview = useCallback(async () => {
+    if (authLoading) return
     setLoading(true)
     setError(null)
     try {
-      const [latest, models, runsResp] = await Promise.all([
+      const [latest, models] = await Promise.all([
         powerpulseApi.getConsumptionLatest(),
         powerpulseApi.getModelsInfo(),
-        powerpulseApi.getForecastHistory({ limit: 5, offset: 0 }),
       ])
 
       const windowStart = addHoursNaive(latest.timestamp, -167)
-      const [historyResp, latestRunDetail] = await Promise.all([
-        powerpulseApi.getConsumptionHistory({
-          start: windowStart,
-          end: latest.timestamp,
-          include_invalid: false,
-          limit: 168,
-          offset: 0,
-        }),
-        runsResp.items.length > 0
-          ? powerpulseApi.getForecastRun(runsResp.items[0].run_id)
-          : Promise.resolve(null),
-      ])
+      const historyResp = await powerpulseApi.getConsumptionHistory({
+        start: windowStart,
+        end: latest.timestamp,
+        include_invalid: false,
+        limit: 168,
+        offset: 0,
+      })
 
       setLatestObs(latest)
       setWindowRecords(historyResp.items)
       setModelsInfo(models)
-      setRecentRuns(runsResp.items)
-      setLatestForecast(latestRunDetail)
+
+      if (isAuthenticated) {
+        const runsResp = await powerpulseApi.getForecastHistory({ limit: 5, offset: 0 })
+        setRecentRuns(runsResp.items)
+        if (runsResp.items.length > 0) {
+          const detail = await powerpulseApi.getForecastRun(runsResp.items[0].run_id)
+          setLatestForecast(detail)
+        } else {
+          setLatestForecast(null)
+        }
+      } else {
+        setRecentRuns([])
+        setLatestForecast(null)
+      }
     } catch (err) {
-      setError(err instanceof NormalizedApiError ? err : new NormalizedApiError('Failed to load overview.', 'unexpected_error'))
+      setError(
+        err instanceof NormalizedApiError
+          ? err
+          : new NormalizedApiError('Failed to load overview.', 'unexpected_error')
+      )
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [authLoading, isAuthenticated])
 
   useEffect(() => {
     void loadOverview()
@@ -83,7 +96,7 @@ export function OverviewPage() {
     return { total, peak }
   }, [latestForecast])
 
-  if (loading) return <LoadingState message="Loading PowerPulse overview..." />
+  if (loading || authLoading) return <LoadingState message="Loading PowerPulse overview..." />
   if (error) return <ErrorBanner message={error.message} code={error.code} onRetry={loadOverview} />
 
   const selectedModelMeta = modelsInfo?.models.find((m) => m.is_selected)
@@ -117,9 +130,11 @@ export function OverviewPage() {
           label="Selected ML Model"
           value={modelsInfo?.selected_model ?? '—'}
           helper={
-            latestForecast
-              ? `Latest run: ${latestForecast.horizon_count} horizons`
-              : 'No forecast runs yet'
+            isAuthenticated
+              ? latestForecast
+                ? `Latest run: ${latestForecast.horizon_count} horizons`
+                : 'No forecast runs yet'
+              : 'Sign in for forecasting'
           }
           icon={Cpu}
           accent="slate"
@@ -161,22 +176,50 @@ export function OverviewPage() {
         <Card
           title="Latest 24-Hour Forecast"
           subtitle={
-            latestForecast
-              ? `Origin ${formatNaiveTimestamp(latestForecast.forecast_origin)} · ${
-                  latestForecast.model_name
-                }`
-              : 'Generate a forecast to view predictions'
+            isAuthenticated
+              ? latestForecast
+                ? `Origin ${formatNaiveTimestamp(latestForecast.forecast_origin)} · ${
+                    latestForecast.model_name
+                  }`
+                : 'Generate a forecast to view predictions'
+              : 'Sign in required to run and inspect forecasts'
           }
           action={
             <Link
               to="/forecast"
               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
             >
-              Run forecast <ArrowRight className="h-3.5 w-3.5" />
+              {isAuthenticated ? 'Run forecast' : 'Sign in to forecast'} <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           }
         >
-          {latestForecast && latestForecast.points.length > 0 ? (
+          {!isAuthenticated ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+              <div className="rounded-full bg-slate-100 p-3 dark:bg-slate-800">
+                <Lock className="h-5 w-5 text-slate-500 dark:text-slate-400" />
+              </div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                Authentication required for 24h ML forecasting
+              </p>
+              <p className="max-w-xs text-xs text-slate-500 dark:text-slate-400">
+                Sign in or create a free account to generate 24-hour predictions and view your forecast history.
+              </p>
+              <div className="mt-1 flex gap-2">
+                <Link
+                  to="/login"
+                  className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  to="/register"
+                  className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Register
+                </Link>
+              </div>
+            </div>
+          ) : latestForecast && latestForecast.points.length > 0 ? (
             <div className="space-y-4">
               <EnergyChart
                 data={latestForecast.points.map((p) => ({
@@ -217,15 +260,19 @@ export function OverviewPage() {
           title="Recent Forecast Activity"
           className="lg:col-span-2"
           action={
-            <Link
-              to="/history"
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
-            >
-              View all runs <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            isAuthenticated ? (
+              <Link
+                to="/history"
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+              >
+                View all runs <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            ) : undefined
           }
         >
-          {recentRuns.length > 0 ? (
+          {!isAuthenticated ? (
+            <EmptyState message="Sign in to view your recent forecast runs." />
+          ) : recentRuns.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">

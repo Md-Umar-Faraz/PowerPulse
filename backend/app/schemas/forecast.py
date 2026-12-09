@@ -37,6 +37,7 @@ class ForecastPointResponse(BaseModel):
 
 class ForecastRunResponse(BaseModel):
     run_id: uuid.UUID
+    user_id: uuid.UUID | None = None
     model_name: str
     is_selected_default: bool
     forecast_origin: datetime
@@ -49,6 +50,7 @@ class ForecastRunResponse(BaseModel):
 
 class ForecastRunSummary(BaseModel):
     run_id: uuid.UUID
+    user_id: uuid.UUID | None = None
     model_name: str
     forecast_origin: datetime
     horizon_count: int

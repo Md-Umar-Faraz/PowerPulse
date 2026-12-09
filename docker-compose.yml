@@ -29,11 +29,17 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATA_PROCESSED_DIR: /app/data/processed
       ML_MODELS_DIR: /app/ml/models
       DEFAULT_MODEL: ${DEFAULT_MODEL:-auto}
       PRELOAD_GRADIENT_BOOSTING: ${PRELOAD_GRADIENT_BOOSTING:-true}
       RF_CACHE_MAX_SIZE: ${RF_CACHE_MAX_SIZE:-3}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://localhost:3000","http://localhost:8080"]}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:

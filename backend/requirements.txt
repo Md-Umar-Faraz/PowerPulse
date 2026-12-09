@@ -5,9 +5,14 @@ uvicorn==0.54.0
 pydantic==2.14.1
 pydantic-settings==2.16.4
 
-# PostgreSQL & ORM
+# PostgreSQL, ORM & Migrations
 SQLAlchemy==2.0.59
+alembic==1.20.1
 psycopg[binary]==3.2.13
+
+# Authentication & Security
+pwdlib[argon2]==0.4.2
+PyJWT==2.15.1
 
 # ML Runtime (pinned to match serialized .joblib models in ml/models/)
 scikit-learn==1.9.1

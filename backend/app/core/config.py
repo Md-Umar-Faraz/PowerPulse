@@ -1,10 +1,11 @@
 """Application settings loaded from environment variables."""
 
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,8 +23,9 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "PowerPulse API"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     API_V1_PREFIX: str = "/api/v1"
+    ENVIRONMENT: Literal["development", "test", "production"] = "development"
 
     DATABASE_URL: str = "postgresql+psycopg://powerpulse:powerpulse@localhost:5432/powerpulse"
 
@@ -33,6 +35,15 @@ class Settings(BaseSettings):
     DEFAULT_MODEL: Literal["auto", "GradientBoosting", "RandomForest"] = "auto"
     PRELOAD_GRADIENT_BOOSTING: bool = True
     RF_CACHE_MAX_SIZE: int = Field(default=3, ge=1, le=24)
+
+    # Authentication & JWT Settings
+    JWT_SECRET_KEY: str = ""
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=120)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=90)
+    REFRESH_COOKIE_NAME: str = "powerpulse_refresh_token"
+    COOKIE_SECURE: bool = False
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
     CORS_ORIGINS: list[str] = [
         "http://localhost:5173",
@@ -48,6 +59,15 @@ class Settings(BaseSettings):
         if not path.is_absolute():
             path = (PROJECT_ROOT / path).resolve()
         return path
+
+    @model_validator(mode="after")
+    def _validate_jwt_secret(self) -> "Settings":
+        if not self.JWT_SECRET_KEY:
+            if self.ENVIRONMENT == "production":
+                raise ValueError("JWT_SECRET_KEY must be explicitly set in production.")
+            # Ephemeral per-process fallback for local tests only
+            self.JWT_SECRET_KEY = secrets.token_urlsafe(32)
+        return self
 
 
 @lru_cache(maxsize=1)

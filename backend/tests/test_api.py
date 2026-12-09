@@ -18,6 +18,16 @@ from app.db.session import create_db_engine, get_db
 from app.main import create_app
 
 
+def _register_and_get_headers(client: TestClient, email: str, password: str = "PowerPulse123") -> dict[str, str]:
+    resp = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "full_name": "Test User", "password": password},
+    )
+    assert resp.status_code == 201, resp.text
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.fixture(scope="module")
 def api_client(seeded_engine) -> TestClient:
     """Create a TestClient backed by the seeded test database and real ModelRegistry."""
@@ -37,6 +47,11 @@ def api_client(seeded_engine) -> TestClient:
 
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client
+
+
+@pytest.fixture(scope="module")
+def auth_headers(api_client: TestClient) -> dict[str, str]:
+    return _register_and_get_headers(api_client, f"api_tester_{uuid.uuid4().hex[:8]}@powerpulse.local")
 
 
 def test_health_live_and_ready(api_client: TestClient) -> None:
@@ -87,7 +102,6 @@ def test_consumption_history_and_latest(api_client: TestClient) -> None:
     assert latest_data["is_valid"] is True
     assert latest_data["energy_kwh"] == pytest.approx(1.1637, abs=1e-6)
 
-    # Date filtering + pagination
     page = api_client.get(
         "/api/v1/consumption",
         params={
@@ -104,7 +118,6 @@ def test_consumption_history_and_latest(api_client: TestClient) -> None:
     assert len(body["items"]) == 3
     assert body["items"][0]["timestamp"] == "2010-11-26T17:00:00"
 
-    # Inverted range -> 422
     bad_range = api_client.get(
         "/api/v1/consumption",
         params={"start": "2010-11-26T20:00:00", "end": "2010-11-26T10:00:00"},
@@ -113,13 +126,27 @@ def test_consumption_history_and_latest(api_client: TestClient) -> None:
     assert bad_range.json()["error"]["code"] == "invalid_date_range"
 
 
+def test_forecast_endpoints_require_authentication(api_client: TestClient) -> None:
+    assert (
+        api_client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+        ).status_code
+        == 401
+    )
+    assert api_client.get("/api/v1/forecast").status_code == 401
+    assert api_client.get(f"/api/v1/forecast/{uuid.uuid4()}").status_code == 401
+
+
 def test_forecast_generate_parity_with_forecast_24h_csv(
     api_client: TestClient,
+    auth_headers: dict[str, str],
     data_processed_dir: Path,
 ) -> None:
     resp = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+        headers=auth_headers,
     )
     assert resp.status_code == 201
     data = resp.json()
@@ -128,6 +155,7 @@ def test_forecast_generate_parity_with_forecast_24h_csv(
     assert data["is_selected_default"] is True
     assert data["forecast_origin"] == "2010-11-26T20:00:00"
     assert data["horizon_count"] == 24
+    assert data["user_id"] is not None
     assert len(data["points"]) == 24
 
     expected_df = pd.read_csv(data_processed_dir / "forecast_24h.csv")
@@ -140,18 +168,21 @@ def test_forecast_generate_parity_with_forecast_24h_csv(
             abs=1e-9,
         )
 
-    # Verify persisted run can be retrieved via GET /api/v1/forecast/{run_id}
     run_id = data["run_id"]
-    fetched = api_client.get(f"/api/v1/forecast/{run_id}")
+    fetched = api_client.get(f"/api/v1/forecast/{run_id}", headers=auth_headers)
     assert fetched.status_code == 200
     assert fetched.json()["run_id"] == run_id
     assert len(fetched.json()["points"]) == 24
 
 
-def test_forecast_generate_random_forest_respects_bounded_cache(api_client: TestClient) -> None:
+def test_forecast_generate_random_forest_respects_bounded_cache(
+    api_client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
     resp = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+        headers=auth_headers,
     )
     assert resp.status_code == 201
     data = resp.json()
@@ -164,45 +195,51 @@ def test_forecast_generate_random_forest_respects_bounded_cache(api_client: Test
     assert ready["rf_cached_count"] <= 3
 
 
-def test_forecast_generate_error_conditions(api_client: TestClient) -> None:
-    # Unknown origin -> 404
+def test_forecast_generate_error_conditions(
+    api_client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
     r_404 = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2020-01-01T00:00:00", "model": "auto"},
+        headers=auth_headers,
     )
     assert r_404.status_code == 404
     assert r_404.json()["error"]["code"] == "origin_not_found"
 
-    # Invalid observation (coverage 5%, energy_kwh NULL) -> 422
     r_invalid = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2010-11-26T21:00:00", "model": "auto"},
+        headers=auth_headers,
     )
     assert r_invalid.status_code == 422
     assert r_invalid.json()["error"]["code"] == "insufficient_history"
 
-    # Insufficient 168h history -> 422
     r_early = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2006-12-23T16:00:00", "model": "auto"},
+        headers=auth_headers,
     )
     assert r_early.status_code == 422
     assert r_early.json()["error"]["code"] == "insufficient_history"
 
-    # Timezone-aware timestamp rejected -> 422
     r_tz = api_client.post(
         "/api/v1/forecast/generate",
         json={"forecast_origin": "2010-11-26T20:00:00Z", "model": "auto"},
+        headers=auth_headers,
     )
     assert r_tz.status_code == 422
 
 
-def test_forecast_history_and_missing_run(api_client: TestClient) -> None:
-    hist = api_client.get("/api/v1/forecast", params={"limit": 10, "offset": 0})
+def test_forecast_history_and_missing_run(
+    api_client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
+    hist = api_client.get("/api/v1/forecast", params={"limit": 10, "offset": 0}, headers=auth_headers)
     assert hist.status_code == 200
     assert hist.json()["total"] >= 1
 
-    missing = api_client.get(f"/api/v1/forecast/{uuid.uuid4()}")
+    missing = api_client.get(f"/api/v1/forecast/{uuid.uuid4()}", headers=auth_headers)
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "forecast_run_not_found"
 
@@ -246,21 +283,30 @@ def test_forecast_transaction_rollback_on_persistence_failure(
         RF_CACHE_MAX_SIZE=2,
     )
     app = create_app(settings=settings, db_engine=engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(client, "rollback@powerpulse.local")
 
     with Session(engine) as check_sess:
         initial_runs = check_sess.scalar(select(func.count()).select_from(ForecastRun))
         initial_points = check_sess.scalar(select(func.count()).select_from(ForecastPoint))
 
-    def _override_get_db():
+    def _failing_commit_db():
         with Session(engine) as session:
-            monkeypatch.setattr(session, "commit", lambda: (_ for _ in ()).throw(RuntimeError("Simulated DB commit failure")))
+            monkeypatch.setattr(
+                session,
+                "commit",
+                lambda: (_ for _ in ()).throw(RuntimeError("Simulated DB commit failure")),
+            )
             yield session
 
-    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_db] = _failing_commit_db
     with TestClient(app, raise_server_exceptions=False) as client:
         resp = client.post(
             "/api/v1/forecast/generate",
             json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+            headers=headers,
         )
         assert resp.status_code == 500
         assert resp.json()["error"]["code"] == "internal_error"
@@ -298,9 +344,11 @@ def test_forecast_api_detects_timestamp_gap(
     app.dependency_overrides[get_db] = lambda: (yield from _yield_session(engine))
 
     with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(client, "gap@powerpulse.local")
         resp = client.post(
             "/api/v1/forecast/generate",
             json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+            headers=headers,
         )
         assert resp.status_code == 422
         assert resp.json()["error"]["code"] == "insufficient_history"

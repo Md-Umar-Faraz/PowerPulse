@@ -1,4 +1,42 @@
 export type ForecastModelOption = 'auto' | 'GradientBoosting' | 'RandomForest'
+export type UserRole = 'user' | 'admin'
+
+export interface UserResponse {
+  id: string
+  email: string
+  full_name: string
+  role: UserRole
+  is_active: boolean
+  created_at: string
+}
+
+export interface AuthTokenResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+  user: UserResponse
+}
+
+export interface LoginRequest {
+  email: string
+  password: string
+}
+
+export interface RegisterRequest {
+  email: string
+  full_name: string
+  password: string
+}
+
+export interface UserListResponse {
+  total: number
+  items: UserResponse[]
+}
+
+export interface UserRoleUpdateRequest {
+  role: UserRole
+  is_active?: boolean
+}
 
 export interface ApiErrorDetail {
   code: string
@@ -59,6 +97,7 @@ export interface ForecastPointResponse {
 
 export interface ForecastRunResponse {
   run_id: string
+  user_id?: string | null
   model_name: string
   is_selected_default: boolean
   forecast_origin: string
@@ -71,6 +110,7 @@ export interface ForecastRunResponse {
 
 export interface ForecastRunSummary {
   run_id: string
+  user_id?: string | null
   model_name: string
   forecast_origin: string
   horizon_count: number

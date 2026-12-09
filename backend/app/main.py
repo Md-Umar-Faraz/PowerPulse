@@ -18,9 +18,11 @@ from app.ml.model_registry import ModelRegistry
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize database schema and validate/preload ML model registry."""
+    """Initialize test DB schema (when db_engine injected) and validate/preload ML model registry."""
     settings: Settings = app.state.settings
-    init_db(getattr(app.state, "db_engine", None))
+    injected_engine = getattr(app.state, "db_engine", None)
+    if injected_engine is not None:
+        init_db(injected_engine)
 
     registry = ModelRegistry(
         models_dir=settings.ML_MODELS_DIR,
@@ -59,8 +61,10 @@ def create_app(
 
     @app.exception_handler(PowerPulseError)
     async def powerpulse_exception_handler(_request: Request, exc: PowerPulseError) -> JSONResponse:
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
         return JSONResponse(
             status_code=exc.status_code,
+            headers=headers,
             content={
                 "error": {
                     "code": exc.code,

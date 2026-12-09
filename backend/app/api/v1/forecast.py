@@ -1,11 +1,12 @@
-"""24-hour forecast generation and forecast history endpoints."""
+"""24-hour forecast generation and forecast history endpoints (authenticated)."""
 
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_model_registry
+from app.api.dependencies import get_current_user, get_model_registry
+from app.db.models import User
 from app.db.session import get_db
 from app.ml.model_registry import ModelRegistry
 from app.schemas.forecast import (
@@ -32,13 +33,15 @@ def create_forecast(
     payload: ForecastGenerateRequest,
     db: Session = Depends(get_db),
     registry: ModelRegistry = Depends(get_model_registry),
+    current_user: User = Depends(get_current_user),
 ) -> ForecastRunResponse:
-    """Generate and atomically persist a 24-hour forecast from a valid historical origin."""
+    """Generate and atomically persist a 24-hour forecast owned by the authenticated user."""
     return generate_forecast(
         db,
         registry,
         forecast_origin=payload.forecast_origin,
         requested_model=payload.model,
+        user_id=current_user.id,
     )
 
 
@@ -48,15 +51,23 @@ def get_forecast_history(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> ForecastRunListResponse:
-    """Retrieve persisted forecast runs with pagination."""
-    return list_forecast_runs(db, model_name=model, limit=limit, offset=offset)
+    """Retrieve forecast runs scoped to the requesting user (or all runs for admin)."""
+    return list_forecast_runs(
+        db,
+        current_user=current_user,
+        model_name=model,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{forecast_run_id}", response_model=ForecastRunResponse)
 def get_forecast_by_id(
     forecast_run_id: uuid.UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> ForecastRunResponse:
     """Retrieve a persisted forecast run and all 24 horizon predictions."""
-    return get_forecast_run(db, forecast_run_id)
+    return get_forecast_run(db, forecast_run_id, current_user=current_user)

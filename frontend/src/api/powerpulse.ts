@@ -1,14 +1,20 @@
 import { apiClient, extractApiError } from './client'
 import type {
+  AuthTokenResponse,
   ConsumptionListResponse,
   ConsumptionRecord,
   ForecastGenerateRequest,
   ForecastRunListResponse,
   ForecastRunResponse,
   LiveHealthResponse,
+  LoginRequest,
   ModelEvaluationsResponse,
   ModelsInfoResponse,
   ReadyHealthResponse,
+  RegisterRequest,
+  UserListResponse,
+  UserResponse,
+  UserRoleUpdateRequest,
 } from '../types/api'
 
 export interface ConsumptionQueryParams {
@@ -26,6 +32,73 @@ export interface ForecastHistoryParams {
 }
 
 export const powerpulseApi = {
+  // Authentication
+  async register(payload: RegisterRequest): Promise<AuthTokenResponse> {
+    try {
+      const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/register', payload)
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async login(payload: LoginRequest): Promise<AuthTokenResponse> {
+    try {
+      const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/login', payload)
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async refresh(): Promise<AuthTokenResponse> {
+    try {
+      const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await apiClient.post('/api/v1/auth/logout')
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async getMe(): Promise<UserResponse> {
+    try {
+      const { data } = await apiClient.get<UserResponse>('/api/v1/auth/me')
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  // Administration
+  async getAdminUsers(limit = 50, offset = 0): Promise<UserListResponse> {
+    try {
+      const { data } = await apiClient.get<UserListResponse>('/api/v1/admin/users', {
+        params: { limit, offset },
+      })
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async updateAdminUserRole(userId: string, payload: UserRoleUpdateRequest): Promise<UserResponse> {
+    try {
+      const { data } = await apiClient.patch<UserResponse>(`/api/v1/admin/users/${userId}`, payload)
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  // Health
   async getHealthLive(): Promise<LiveHealthResponse> {
     try {
       const { data } = await apiClient.get<LiveHealthResponse>('/health/live')
@@ -44,6 +117,7 @@ export const powerpulseApi = {
     }
   },
 
+  // Consumption
   async getConsumptionLatest(): Promise<ConsumptionRecord> {
     try {
       const { data } = await apiClient.get<ConsumptionRecord>('/api/v1/consumption/latest')
@@ -62,6 +136,7 @@ export const powerpulseApi = {
     }
   },
 
+  // Forecasts
   async generateForecast(payload: ForecastGenerateRequest): Promise<ForecastRunResponse> {
     try {
       const { data } = await apiClient.post<ForecastRunResponse>('/api/v1/forecast/generate', payload)
@@ -89,6 +164,7 @@ export const powerpulseApi = {
     }
   },
 
+  // Models
   async getModelsInfo(): Promise<ModelsInfoResponse> {
     try {
       const { data } = await apiClient.get<ModelsInfoResponse>('/api/v1/models')
