@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Filter } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
@@ -137,6 +137,16 @@ export function ConsumptionAnalyticsPage() {
     void fetchConsumption(start, end, includeInvalid, limit, nextOffset)
   }
 
+  const chartData = useMemo(
+    () =>
+      records.map((r) => ({
+        timestamp: r.timestamp,
+        energy_kwh: r.energy_kwh,
+        label: r.is_valid ? `${r.coverage_pct.toFixed(0)}% coverage` : 'Invalid hour (<90%)',
+      })),
+    [records]
+  )
+
   return (
     <div className="space-y-6">
       <Card
@@ -252,11 +262,7 @@ export function ConsumptionAnalyticsPage() {
           >
             {records.length > 0 ? (
               <EnergyChart
-                data={records.map((r) => ({
-                  timestamp: r.timestamp,
-                  energy_kwh: r.energy_kwh,
-                  label: r.is_valid ? `${r.coverage_pct.toFixed(0)}% coverage` : 'Invalid hour (<90%)',
-                }))}
+                data={chartData}
                 color="#0ea5e9"
                 seriesName="Consumption"
                 height={320}

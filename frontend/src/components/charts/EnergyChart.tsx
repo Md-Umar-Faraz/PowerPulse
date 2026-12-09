@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import {
   Area,
   AreaChart,
@@ -35,6 +36,10 @@ export function EnergyChart({
   const gridColor = isDark ? '#1e293b' : '#e2e8f0'
   const textColor = isDark ? '#94a3b8' : '#64748b'
   const gradientId = `energyGrad-${color.replace('#', '')}`
+  const dotConfig = useMemo(
+    () => (data.length <= 25 ? { r: 3, fill: color } : false),
+    [data.length, color]
+  )
 
   return (
     <div style={{ width: '100%', height }}>
@@ -88,7 +93,7 @@ export function EnergyChart({
             strokeWidth={2}
             fill={`url(#${gradientId})`}
             connectNulls={false}
-            dot={data.length <= 25 ? { r: 3, fill: color } : false}
+            dot={dotConfig}
             activeDot={{ r: 5 }}
           />
         </AreaChart>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
@@ -91,6 +91,16 @@ export function ForecastHistoryPage() {
     setSelectedRunId(runId)
     setSearchParams({ run: runId })
   }
+
+  const detailChartData = useMemo(
+    () =>
+      (selectedRun?.points ?? []).map((p) => ({
+        timestamp: p.target_hour,
+        energy_kwh: p.predicted_energy_kwh,
+        label: `Horizon ${p.horizon}`,
+      })),
+    [selectedRun]
+  )
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
@@ -229,11 +239,7 @@ export function ForecastHistoryPage() {
               </div>
 
               <EnergyChart
-                data={selectedRun.points.map((p) => ({
-                  timestamp: p.target_hour,
-                  energy_kwh: p.predicted_energy_kwh,
-                  label: `Horizon ${p.horizon}`,
-                }))}
+                data={detailChartData}
                 color="#10b981"
                 seriesName="Predicted"
                 height={270}

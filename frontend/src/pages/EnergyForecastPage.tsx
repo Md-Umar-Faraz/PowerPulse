@@ -105,6 +105,16 @@ export function EnergyForecastPage() {
     return { total, avg, peak, trough }
   }, [forecast])
 
+  const forecastChartData = useMemo(
+    () =>
+      (forecast?.points ?? []).map((p) => ({
+        timestamp: p.target_hour,
+        energy_kwh: p.predicted_energy_kwh,
+        label: `Horizon ${p.horizon}`,
+      })),
+    [forecast]
+  )
+
   return (
     <div className="space-y-6">
       <Card
@@ -273,11 +283,7 @@ export function EnergyForecastPage() {
             }
           >
             <EnergyChart
-              data={forecast.points.map((p) => ({
-                timestamp: p.target_hour,
-                energy_kwh: p.predicted_energy_kwh,
-                label: `Horizon ${p.horizon}`,
-              }))}
+              data={forecastChartData}
               color="#10b981"
               seriesName="Predicted"
               height={320}

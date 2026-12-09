@@ -96,6 +96,21 @@ export function OverviewPage() {
     return { total, peak }
   }, [latestForecast])
 
+  const historyChartData = useMemo(
+    () => windowRecords.map((r) => ({ timestamp: r.timestamp, energy_kwh: r.energy_kwh })),
+    [windowRecords]
+  )
+
+  const forecastChartData = useMemo(
+    () =>
+      (latestForecast?.points ?? []).map((p) => ({
+        timestamp: p.target_hour,
+        energy_kwh: p.predicted_energy_kwh,
+        label: `Horizon ${p.horizon}`,
+      })),
+    [latestForecast]
+  )
+
   if (loading || authLoading) return <LoadingState message="Loading PowerPulse overview..." />
   if (error) return <ErrorBanner message={error.message} code={error.code} onRetry={loadOverview} />
 
@@ -163,7 +178,7 @@ export function OverviewPage() {
         >
           {windowRecords.length > 0 ? (
             <EnergyChart
-              data={windowRecords.map((r) => ({ timestamp: r.timestamp, energy_kwh: r.energy_kwh }))}
+              data={historyChartData}
               color="#0ea5e9"
               seriesName="Historical"
               height={280}
@@ -222,11 +237,7 @@ export function OverviewPage() {
           ) : latestForecast && latestForecast.points.length > 0 ? (
             <div className="space-y-4">
               <EnergyChart
-                data={latestForecast.points.map((p) => ({
-                  timestamp: p.target_hour,
-                  energy_kwh: p.predicted_energy_kwh,
-                  label: `Horizon ${p.horizon}`,
-                }))}
+                data={forecastChartData}
                 color="#10b981"
                 seriesName="Predicted"
                 height={240}

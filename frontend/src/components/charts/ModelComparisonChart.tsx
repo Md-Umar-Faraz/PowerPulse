@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import {
   CartesianGrid,
   Legend,
@@ -33,26 +34,28 @@ export function ModelComparisonChart({
   const gridColor = isDark ? '#1e293b' : '#e2e8f0'
   const textColor = isDark ? '#94a3b8' : '#64748b'
 
-  const byHorizon = new Map<number, HorizonComparisonPoint>()
-  for (const row of evaluations) {
-    const existing = byHorizon.get(row.horizon_hours) ?? {
-      horizon: `${row.horizon_hours}h`,
-      horizon_hours: row.horizon_hours,
+  const data = useMemo(() => {
+    const byHorizon = new Map<number, HorizonComparisonPoint>()
+    for (const row of evaluations) {
+      const existing = byHorizon.get(row.horizon_hours) ?? {
+        horizon: `${row.horizon_hours}h`,
+        horizon_hours: row.horizon_hours,
+      }
+      if (row.model_name === 'GradientBoosting') {
+        existing.gb_metric = row[metric]
+      } else if (row.model_name === 'RandomForest') {
+        existing.rf_metric = row[metric]
+      }
+      if (metric === 'test_mae') {
+        existing.baseline_metric = row.baseline_test_mae
+      } else if (metric === 'test_rmse') {
+        existing.baseline_metric = row.baseline_test_rmse
+      }
+      byHorizon.set(row.horizon_hours, existing)
     }
-    if (row.model_name === 'GradientBoosting') {
-      existing.gb_metric = row[metric]
-    } else if (row.model_name === 'RandomForest') {
-      existing.rf_metric = row[metric]
-    }
-    if (metric === 'test_mae') {
-      existing.baseline_metric = row.baseline_test_mae
-    } else if (metric === 'test_rmse') {
-      existing.baseline_metric = row.baseline_test_rmse
-    }
-    byHorizon.set(row.horizon_hours, existing)
-  }
 
-  const data = Array.from(byHorizon.values()).sort((a, b) => a.horizon_hours - b.horizon_hours)
+    return Array.from(byHorizon.values()).sort((a, b) => a.horizon_hours - b.horizon_hours)
+  }, [evaluations, metric])
 
   return (
     <div style={{ width: '100%', height }}>
