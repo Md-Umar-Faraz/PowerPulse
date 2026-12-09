@@ -1,0 +1,322 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Activity, ArrowRight, Cpu, Gauge, Zap } from 'lucide-react'
+import { powerpulseApi } from '../api/powerpulse'
+import { NormalizedApiError } from '../api/client'
+import type {
+  ConsumptionRecord,
+  ForecastRunResponse,
+  ForecastRunSummary,
+  ModelsInfoResponse,
+} from '../types/api'
+import { addHoursNaive, formatKwh, formatNaiveTimestamp, formatUtcTimestamp } from '../utils/format'
+import { Card } from '../components/ui/Card'
+import { Badge } from '../components/ui/Badge'
+import { StatCard } from '../components/ui/StatCard'
+import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
+import { EnergyChart } from '../components/charts/EnergyChart'
+
+export function OverviewPage() {
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<NormalizedApiError | null>(null)
+
+  const [latestObs, setLatestObs] = useState<ConsumptionRecord | null>(null)
+  const [windowRecords, setWindowRecords] = useState<ConsumptionRecord[]>([])
+  const [modelsInfo, setModelsInfo] = useState<ModelsInfoResponse | null>(null)
+  const [recentRuns, setRecentRuns] = useState<ForecastRunSummary[]>([])
+  const [latestForecast, setLatestForecast] = useState<ForecastRunResponse | null>(null)
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [latest, models, runsResp] = await Promise.all([
+        powerpulseApi.getConsumptionLatest(),
+        powerpulseApi.getModelsInfo(),
+        powerpulseApi.getForecastHistory({ limit: 5, offset: 0 }),
+      ])
+
+      const windowStart = addHoursNaive(latest.timestamp, -167)
+      const [historyResp, latestRunDetail] = await Promise.all([
+        powerpulseApi.getConsumptionHistory({
+          start: windowStart,
+          end: latest.timestamp,
+          include_invalid: false,
+          limit: 168,
+          offset: 0,
+        }),
+        runsResp.items.length > 0
+          ? powerpulseApi.getForecastRun(runsResp.items[0].run_id)
+          : Promise.resolve(null),
+      ])
+
+      setLatestObs(latest)
+      setWindowRecords(historyResp.items)
+      setModelsInfo(models)
+      setRecentRuns(runsResp.items)
+      setLatestForecast(latestRunDetail)
+    } catch (err) {
+      setError(err instanceof NormalizedApiError ? err : new NormalizedApiError('Failed to load overview.', 'unexpected_error'))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadOverview()
+  }, [loadOverview])
+
+  const windowStats = useMemo(() => {
+    const validValues = windowRecords
+      .map((r) => r.energy_kwh)
+      .filter((v): v is number => v !== null)
+    if (validValues.length === 0) return { total: null, avg: null, count: 0 }
+    const total = validValues.reduce((acc, v) => acc + v, 0)
+    return { total, avg: total / validValues.length, count: validValues.length }
+  }, [windowRecords])
+
+  const forecastStats = useMemo(() => {
+    if (!latestForecast || latestForecast.points.length === 0) return null
+    const pts = latestForecast.points
+    const total = pts.reduce((acc, p) => acc + p.predicted_energy_kwh, 0)
+    const peak = pts.reduce((best, p) => (p.predicted_energy_kwh > best.predicted_energy_kwh ? p : best), pts[0])
+    return { total, peak }
+  }, [latestForecast])
+
+  if (loading) return <LoadingState message="Loading PowerPulse overview..." />
+  if (error) return <ErrorBanner message={error.message} code={error.code} onRetry={loadOverview} />
+
+  const selectedModelMeta = modelsInfo?.models.find((m) => m.is_selected)
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Row */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Latest Recorded Load"
+          value={formatKwh(latestObs?.energy_kwh)}
+          helper={latestObs ? `Origin: ${formatNaiveTimestamp(latestObs.timestamp)}` : undefined}
+          icon={Zap}
+          accent="emerald"
+        />
+        <StatCard
+          label="168h Window Total"
+          value={formatKwh(windowStats.total, 1)}
+          helper={`Sum across ${windowStats.count} valid hours`}
+          icon={Activity}
+          accent="sky"
+        />
+        <StatCard
+          label="Average Hourly (168h)"
+          value={formatKwh(windowStats.avg)}
+          helper={`Mean over ${windowStats.count} valid observations`}
+          icon={Gauge}
+          accent="amber"
+        />
+        <StatCard
+          label="Selected ML Model"
+          value={modelsInfo?.selected_model ?? '—'}
+          helper={
+            latestForecast
+              ? `Latest run: ${latestForecast.horizon_count} horizons`
+              : 'No forecast runs yet'
+          }
+          icon={Cpu}
+          accent="slate"
+        />
+      </div>
+
+      {/* Main Charts Row */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card
+          title="Recent Historical Consumption (168 Hours)"
+          subtitle={
+            windowRecords.length > 0
+              ? `${formatNaiveTimestamp(windowRecords[0].timestamp)} to ${formatNaiveTimestamp(
+                  windowRecords[windowRecords.length - 1].timestamp
+                )}`
+              : undefined
+          }
+          action={
+            <Link
+              to="/consumption"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+            >
+              Explore history <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
+        >
+          {windowRecords.length > 0 ? (
+            <EnergyChart
+              data={windowRecords.map((r) => ({ timestamp: r.timestamp, energy_kwh: r.energy_kwh }))}
+              color="#0ea5e9"
+              seriesName="Historical"
+              height={280}
+            />
+          ) : (
+            <EmptyState message="No historical observations available." />
+          )}
+        </Card>
+
+        <Card
+          title="Latest 24-Hour Forecast"
+          subtitle={
+            latestForecast
+              ? `Origin ${formatNaiveTimestamp(latestForecast.forecast_origin)} · ${
+                  latestForecast.model_name
+                }`
+              : 'Generate a forecast to view predictions'
+          }
+          action={
+            <Link
+              to="/forecast"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+            >
+              Run forecast <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
+        >
+          {latestForecast && latestForecast.points.length > 0 ? (
+            <div className="space-y-4">
+              <EnergyChart
+                data={latestForecast.points.map((p) => ({
+                  timestamp: p.target_hour,
+                  energy_kwh: p.predicted_energy_kwh,
+                  label: `Horizon ${p.horizon}`,
+                }))}
+                color="#10b981"
+                seriesName="Predicted"
+                height={240}
+              />
+              {forecastStats && (
+                <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-950">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">24h Predicted Total</span>
+                    <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                      {formatKwh(forecastStats.total, 2)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">Peak Forecast Hour</span>
+                    <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                      {formatKwh(forecastStats.peak.predicted_energy_kwh)} ({forecastStats.peak.horizon})
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <EmptyState message="No forecast runs recorded." />
+          )}
+        </Card>
+      </div>
+
+      {/* Bottom Summary Row */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card
+          title="Recent Forecast Activity"
+          className="lg:col-span-2"
+          action={
+            <Link
+              to="/history"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+            >
+              View all runs <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
+        >
+          {recentRuns.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <tr>
+                    <th className="pb-2.5 font-medium">Origin</th>
+                    <th className="pb-2.5 font-medium">Model</th>
+                    <th className="pb-2.5 font-medium">Source</th>
+                    <th className="pb-2.5 font-medium">Generated</th>
+                    <th className="pb-2.5 text-right font-medium">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {recentRuns.map((run) => (
+                    <tr key={run.run_id}>
+                      <td className="py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                        {formatNaiveTimestamp(run.forecast_origin)}
+                      </td>
+                      <td className="py-2.5">
+                        <Badge variant={run.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
+                          {run.model_name}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 text-slate-600 dark:text-slate-400">{run.source}</td>
+                      <td className="py-2.5 text-slate-500 dark:text-slate-400">
+                        {formatUtcTimestamp(run.created_at)}
+                      </td>
+                      <td className="py-2.5 text-right">
+                        <Link
+                          to={`/history?run=${run.run_id}`}
+                          className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                        >
+                          Details
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState message="No forecast runs found." />
+          )}
+        </Card>
+
+        <Card
+          title="Model Configuration"
+          action={
+            <Link
+              to="/models"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+            >
+              Metrics <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
+        >
+          {selectedModelMeta ? (
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Active Family</span>
+                <Badge variant="emerald">{selectedModelMeta.model_name}</Badge>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Estimator</span>
+                <span className="font-mono text-slate-800 dark:text-slate-200">
+                  {selectedModelMeta.sample_horizon_metadata.model_type}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Horizons</span>
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {selectedModelMeta.supported_horizons.length} (1h–24h)
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">1h Test MAE</span>
+                <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
+                  {selectedModelMeta.sample_horizon_metadata.test_mae.toFixed(4)} kWh
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Features / Horizon</span>
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {selectedModelMeta.sample_horizon_metadata.feature_names.length}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <EmptyState message="Model metadata unavailable." />
+          )}
+        </Card>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,56 @@
+{
+  "models_evaluated": [
+    "RandomForest",
+    "GradientBoosting"
+  ],
+  "horizons": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24
+  ],
+  "summary": {
+    "RandomForest": {
+      "overall_test_mae": 0.42190837547786647,
+      "overall_test_rmse": 0.5822286223217228,
+      "overall_val_mae": 0.49204759910882173,
+      "overall_val_rmse": 0.6789485591963662,
+      "peak_test_mae": 0.4196084859844695,
+      "peak_test_rmse": 0.5679083514409761,
+      "avg_improvement_mae_pct": 17.379752821268664,
+      "avg_improvement_rmse_pct": 23.40021299506037
+    },
+    "GradientBoosting": {
+      "overall_test_mae": 0.4144299947086365,
+      "overall_test_rmse": 0.5718256427860499,
+      "overall_val_mae": 0.4866466289280875,
+      "overall_val_rmse": 0.6634760711891307,
+      "peak_test_mae": 0.41134441737398664,
+      "peak_test_rmse": 0.5589240756085389,
+      "avg_improvement_mae_pct": 18.84439027035455,
+      "avg_improvement_rmse_pct": 24.769204316627313
+    }
+  },
+  "selected_model": "GradientBoosting",
+  "selection_criteria": "Lowest overall validation MAE"
+}

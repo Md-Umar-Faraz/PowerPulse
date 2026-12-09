@@ -1,0 +1,313 @@
+"""Integration tests for FastAPI endpoints, ML prediction parity, error handling, and DB transactions."""
+
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.db.models import ForecastPoint, ForecastRun, HourlyConsumption
+from app.db.seed import seed_database
+from app.db.session import create_db_engine, get_db
+from app.main import create_app
+
+
+@pytest.fixture(scope="module")
+def api_client(seeded_engine) -> TestClient:
+    """Create a TestClient backed by the seeded test database and real ModelRegistry."""
+    settings = Settings(
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=3,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+
+    def _override_get_db():
+        with Session(seeded_engine) as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client
+
+
+def test_health_live_and_ready(api_client: TestClient) -> None:
+    live = api_client.get("/health/live")
+    assert live.status_code == 200
+    assert live.json()["status"] == "ok"
+
+    ready = api_client.get("/health/ready")
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["status"] == "ready"
+    assert body["database_connected"] is True
+    assert body["models_ready"] is True
+    assert body["gb_loaded_count"] == 24
+    assert body["rf_cache_max_size"] == 3
+    assert "models_dir" not in body
+
+
+def test_health_ready_returns_503_when_db_unavailable(seeded_engine) -> None:
+    settings = get_settings()
+    app = create_app(settings=settings, db_engine=seeded_engine)
+
+    class _BrokenSession:
+        def execute(self, *_args, **_kwargs):
+            raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+    def _broken_db():
+        yield _BrokenSession()
+
+    app.dependency_overrides[get_db] = _broken_db
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.get("/health/ready")
+        assert resp.status_code == 503
+        assert resp.json()["status"] == "unavailable"
+        assert resp.json()["database_connected"] is False
+
+
+def test_openapi_swagger_accessible(api_client: TestClient) -> None:
+    assert api_client.get("/openapi.json").status_code == 200
+    assert api_client.get("/docs").status_code == 200
+
+
+def test_consumption_history_and_latest(api_client: TestClient) -> None:
+    latest = api_client.get("/api/v1/consumption/latest")
+    assert latest.status_code == 200
+    latest_data = latest.json()
+    assert latest_data["timestamp"] == "2010-11-26T20:00:00"
+    assert latest_data["is_valid"] is True
+    assert latest_data["energy_kwh"] == pytest.approx(1.1637, abs=1e-6)
+
+    # Date filtering + pagination
+    page = api_client.get(
+        "/api/v1/consumption",
+        params={
+            "start": "2010-11-26T17:00:00",
+            "end": "2010-11-26T21:00:00",
+            "include_invalid": "true",
+            "limit": 3,
+            "offset": 0,
+        },
+    )
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 5
+    assert len(body["items"]) == 3
+    assert body["items"][0]["timestamp"] == "2010-11-26T17:00:00"
+
+    # Inverted range -> 422
+    bad_range = api_client.get(
+        "/api/v1/consumption",
+        params={"start": "2010-11-26T20:00:00", "end": "2010-11-26T10:00:00"},
+    )
+    assert bad_range.status_code == 422
+    assert bad_range.json()["error"]["code"] == "invalid_date_range"
+
+
+def test_forecast_generate_parity_with_forecast_24h_csv(
+    api_client: TestClient,
+    data_processed_dir: Path,
+) -> None:
+    resp = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+
+    assert data["model_name"] == "GradientBoosting"
+    assert data["is_selected_default"] is True
+    assert data["forecast_origin"] == "2010-11-26T20:00:00"
+    assert data["horizon_count"] == 24
+    assert len(data["points"]) == 24
+
+    expected_df = pd.read_csv(data_processed_dir / "forecast_24h.csv")
+    for idx, pt in enumerate(data["points"]):
+        assert pt["horizon_hours"] == idx + 1
+        assert pt["horizon"] == f"{idx + 1}h"
+        assert pt["target_hour"] == expected_df.loc[idx, "target_hour"].replace(" ", "T")
+        assert pt["predicted_energy_kwh"] == pytest.approx(
+            float(expected_df.loc[idx, "predicted_energy_kwh"]),
+            abs=1e-9,
+        )
+
+    # Verify persisted run can be retrieved via GET /api/v1/forecast/{run_id}
+    run_id = data["run_id"]
+    fetched = api_client.get(f"/api/v1/forecast/{run_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["run_id"] == run_id
+    assert len(fetched.json()["points"]) == 24
+
+
+def test_forecast_generate_random_forest_respects_bounded_cache(api_client: TestClient) -> None:
+    resp = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["model_name"] == "RandomForest"
+    assert data["is_selected_default"] is False
+    assert len(data["points"]) == 24
+    assert all(pt["predicted_energy_kwh"] >= 0.0 for pt in data["points"])
+
+    ready = api_client.get("/health/ready").json()
+    assert ready["rf_cached_count"] <= 3
+
+
+def test_forecast_generate_error_conditions(api_client: TestClient) -> None:
+    # Unknown origin -> 404
+    r_404 = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2020-01-01T00:00:00", "model": "auto"},
+    )
+    assert r_404.status_code == 404
+    assert r_404.json()["error"]["code"] == "origin_not_found"
+
+    # Invalid observation (coverage 5%, energy_kwh NULL) -> 422
+    r_invalid = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2010-11-26T21:00:00", "model": "auto"},
+    )
+    assert r_invalid.status_code == 422
+    assert r_invalid.json()["error"]["code"] == "insufficient_history"
+
+    # Insufficient 168h history -> 422
+    r_early = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2006-12-23T16:00:00", "model": "auto"},
+    )
+    assert r_early.status_code == 422
+    assert r_early.json()["error"]["code"] == "insufficient_history"
+
+    # Timezone-aware timestamp rejected -> 422
+    r_tz = api_client.post(
+        "/api/v1/forecast/generate",
+        json={"forecast_origin": "2010-11-26T20:00:00Z", "model": "auto"},
+    )
+    assert r_tz.status_code == 422
+
+
+def test_forecast_history_and_missing_run(api_client: TestClient) -> None:
+    hist = api_client.get("/api/v1/forecast", params={"limit": 10, "offset": 0})
+    assert hist.status_code == 200
+    assert hist.json()["total"] >= 1
+
+    missing = api_client.get(f"/api/v1/forecast/{uuid.uuid4()}")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "forecast_run_not_found"
+
+
+def test_models_and_evaluations_endpoints(api_client: TestClient) -> None:
+    models_resp = api_client.get("/api/v1/models")
+    assert models_resp.status_code == 200
+    m_data = models_resp.json()
+    assert m_data["selected_model"] == "GradientBoosting"
+    assert set(m_data["supported_models"]) == {"GradientBoosting", "RandomForest"}
+    assert len(m_data["supported_horizons"]) == 24
+    assert "models_dir" not in str(m_data)
+
+    eval_resp = api_client.get("/api/v1/models/evaluations")
+    assert eval_resp.status_code == 200
+    e_data = eval_resp.json()
+    assert e_data["selected_model"] == "GradientBoosting"
+    assert len(e_data["summaries"]) == 2
+    assert len(e_data["evaluations"]) == 48
+
+    bad_filter = api_client.get("/api/v1/models/evaluations", params={"model": "XGBoost"})
+    assert bad_filter.status_code == 400
+    assert bad_filter.json()["error"]["code"] == "invalid_model"
+
+
+def test_forecast_transaction_rollback_on_persistence_failure(
+    tmp_path: Path,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify DB rollback leaves zero partial ForecastRun or ForecastPoint rows on failure."""
+    db_file = tmp_path / "rollback_test.sqlite3"
+    engine = create_db_engine(f"sqlite+pysqlite:///{db_file}")
+    seed_database(target_engine=engine, data_dir=data_processed_dir)
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=ml_models_dir,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+    )
+    app = create_app(settings=settings, db_engine=engine)
+
+    with Session(engine) as check_sess:
+        initial_runs = check_sess.scalar(select(func.count()).select_from(ForecastRun))
+        initial_points = check_sess.scalar(select(func.count()).select_from(ForecastPoint))
+
+    def _override_get_db():
+        with Session(engine) as session:
+            monkeypatch.setattr(session, "commit", lambda: (_ for _ in ()).throw(RuntimeError("Simulated DB commit failure")))
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+        )
+        assert resp.status_code == 500
+        assert resp.json()["error"]["code"] == "internal_error"
+
+    with Session(engine) as check_sess:
+        assert check_sess.scalar(select(func.count()).select_from(ForecastRun)) == initial_runs
+        assert check_sess.scalar(select(func.count()).select_from(ForecastPoint)) == initial_points
+
+    engine.dispose()
+
+
+def test_forecast_api_detects_timestamp_gap(
+    tmp_path: Path,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+) -> None:
+    """Verify API returns 422 when a timestamp row is missing inside the 168h window."""
+    db_file = tmp_path / "api_gap_test.sqlite3"
+    engine = create_db_engine(f"sqlite+pysqlite:///{db_file}")
+    seed_database(target_engine=engine, data_dir=data_processed_dir)
+
+    with Session(engine) as session:
+        session.execute(
+            delete(HourlyConsumption).where(HourlyConsumption.timestamp == datetime(2010, 11, 25, 10, 0, 0))
+        )
+        session.commit()
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=ml_models_dir,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+    )
+    app = create_app(settings=settings, db_engine=engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == "insufficient_history"
+
+    engine.dispose()
+
+
+def _yield_session(engine):
+    with Session(engine) as session:
+        yield session

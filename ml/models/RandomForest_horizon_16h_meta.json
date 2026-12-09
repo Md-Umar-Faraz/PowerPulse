@@ -1,0 +1,41 @@
+{
+  "model_name": "RandomForest",
+  "horizon": "16h",
+  "model_type": "RandomForestRegressor",
+  "feature_names": [
+    "lag_1h",
+    "lag_24h",
+    "lag_48h",
+    "lag_168h",
+    "rolling_mean_24h",
+    "rolling_mean_168h",
+    "rolling_std_24h",
+    "rolling_std_168h",
+    "hour_16h",
+    "day_of_week_16h",
+    "day_of_month_16h",
+    "month_16h",
+    "is_weekend_16h",
+    "hour_sin_16h",
+    "hour_cos_16h",
+    "dow_sin_16h",
+    "dow_cos_16h",
+    "month_sin_16h",
+    "month_cos_16h"
+  ],
+  "training_date_range": "2006-12-16 17:00:00 to 2009-09-20 12:00:00",
+  "val_mae": 0.5051337478674184,
+  "val_rmse": 0.692714195034896,
+  "test_mae": 0.4312120822794507,
+  "test_rmse": 0.5970584548965129,
+  "train_samples": 22167,
+  "val_samples": 4734,
+  "test_samples": 4597,
+  "hyperparameters": {
+    "n_estimators": 100,
+    "max_depth": 15,
+    "min_samples_split": 5,
+    "min_samples_leaf": 2
+  },
+  "train_time_seconds": 32.40602660179138
+}

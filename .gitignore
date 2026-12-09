@@ -1,0 +1,41 @@
+# Environment files and secrets (never commit)
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+!frontend/.env.development
+config/.env
+config/.env.*
+!config/.env.example
+!config/.env.prod.example
+frontend/.env.local
+frontend/.env.*.local
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node modules & frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+build/
+
+# Temporary / local DB files & logs
+*.sqlite3
+*.db
+*.log
+*.tmp
+
+# Large raw/model/feature binaries (>25MB; preserved locally, not tracked in Git)
+data/raw/
+data/processed/hourly_features.csv
+ml/models/*.joblib

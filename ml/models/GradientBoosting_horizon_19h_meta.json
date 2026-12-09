@@ -1,0 +1,42 @@
+{
+  "model_name": "GradientBoosting",
+  "horizon": "19h",
+  "model_type": "GradientBoostingRegressor",
+  "feature_names": [
+    "lag_1h",
+    "lag_24h",
+    "lag_48h",
+    "lag_168h",
+    "rolling_mean_24h",
+    "rolling_mean_168h",
+    "rolling_std_24h",
+    "rolling_std_168h",
+    "hour_19h",
+    "day_of_week_19h",
+    "day_of_month_19h",
+    "month_19h",
+    "is_weekend_19h",
+    "hour_sin_19h",
+    "hour_cos_19h",
+    "dow_sin_19h",
+    "dow_cos_19h",
+    "month_sin_19h",
+    "month_cos_19h"
+  ],
+  "training_date_range": "2006-12-16 17:00:00 to 2009-09-20 12:00:00",
+  "val_mae": 0.49925342450190613,
+  "val_rmse": 0.6767324155088154,
+  "test_mae": 0.41893729162258725,
+  "test_rmse": 0.5779508079774641,
+  "train_samples": 22161,
+  "val_samples": 4728,
+  "test_samples": 4588,
+  "hyperparameters": {
+    "n_estimators": 100,
+    "max_depth": 5,
+    "learning_rate": 0.1,
+    "min_samples_split": 5,
+    "min_samples_leaf": 2
+  },
+  "train_time_seconds": 25.60406756401062
+}

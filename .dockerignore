@@ -1,0 +1,19 @@
+# Exclude large data/model artifacts from image build context (mounted read-only at runtime)
+data/
+ml/models/
+household_power_consumption/
+forecasts/
+dashboard/
+frontend/node_modules/
+frontend/dist/
+
+# Exclude local environments, caches, and secrets
+.env
+config/.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+*.sqlite3
