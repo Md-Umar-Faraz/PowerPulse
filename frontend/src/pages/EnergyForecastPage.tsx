@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2, Play, Sparkles } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ForecastModelOption, ForecastRunResponse } from '../types/api'
-import { formatKwh, formatNaiveTimestamp, formatUtcTimestamp } from '../utils/format'
+import {
+  formatKwh,
+  formatNaiveTimestamp,
+  formatUtcTimestamp,
+  isValidNaiveDateTimeInput,
+} from '../utils/format'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback'
@@ -21,41 +26,59 @@ export function EnergyForecastPage() {
   const [selectedDefault, setSelectedDefault] = useState<string>('GradientBoosting')
 
   const [generating, setGenerating] = useState(false)
+  const [initError, setInitError] = useState<NormalizedApiError | null>(null)
+  const [validationError, setValidationError] = useState<string | null>(null)
   const [error, setError] = useState<NormalizedApiError | null>(null)
   const [forecast, setForecast] = useState<ForecastRunResponse | null>(null)
 
-  useEffect(() => {
-    let active = true
-    async function init() {
-      try {
-        const [latest, modelsInfo, runs] = await Promise.all([
-          powerpulseApi.getConsumptionLatest(),
-          powerpulseApi.getModelsInfo(),
-          powerpulseApi.getForecastHistory({ limit: 1, offset: 0 }),
-        ])
-        if (!active) return
-        setOrigin(latest.timestamp.slice(0, 16))
-        setSelectedDefault(modelsInfo.selected_model)
-        if (runs.items.length > 0) {
-          const run = await powerpulseApi.getForecastRun(runs.items[0].run_id)
-          if (active) setForecast(run)
-        }
-      } catch {
-        // Non-fatal on initial load; user can still trigger generation
+  const loadInitialData = useCallback(async () => {
+    setInitError(null)
+    try {
+      const [latest, modelsInfo, runs] = await Promise.all([
+        powerpulseApi.getConsumptionLatest(),
+        powerpulseApi.getModelsInfo(),
+        powerpulseApi.getForecastHistory({ limit: 1, offset: 0 }),
+      ])
+      setOrigin(latest.timestamp.slice(0, 16))
+      setSelectedDefault(modelsInfo.selected_model)
+      if (runs.items.length > 0) {
+        const run = await powerpulseApi.getForecastRun(runs.items[0].run_id)
+        setForecast(run)
       }
-    }
-    void init()
-    return () => {
-      active = false
+    } catch (err) {
+      setInitError(
+        err instanceof NormalizedApiError
+          ? err
+          : new NormalizedApiError(
+              'Unable to load initial forecast defaults. You can still select an origin and generate a forecast.',
+              'init_error'
+            )
+      )
     }
   }, [])
 
+  useEffect(() => {
+    void loadInitialData()
+  }, [loadInitialData])
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
-    setGenerating(true)
+    setValidationError(null)
     setError(null)
+
+    const trimmedOrigin = origin.trim()
+    if (!trimmedOrigin) {
+      setValidationError('Please enter a forecast origin timestamp.')
+      return
+    }
+    if (!isValidNaiveDateTimeInput(trimmedOrigin)) {
+      setValidationError('Please enter a valid forecast origin timestamp (YYYY-MM-DDTHH:MM).')
+      return
+    }
+
+    setGenerating(true)
     try {
-      const normalizedOrigin = origin ? `${origin}:00`.slice(0, 19) : null
+      const normalizedOrigin = `${trimmedOrigin}:00`.slice(0, 19)
       const result = await powerpulseApi.generateForecast({
         forecast_origin: normalizedOrigin,
         model,
@@ -88,16 +111,23 @@ export function EnergyForecastPage() {
         title="Generate 24-Hour Consumption Forecast"
         subtitle="Select a historical forecast origin T (requires 168 contiguous valid hours [T-167h .. T]) and ML model family"
       >
-        <form onSubmit={handleGenerate} className="space-y-4">
+        <form onSubmit={handleGenerate} noValidate className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+              <label
+                htmlFor="forecast-origin-input"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+              >
                 Forecast Origin (Naive Dataset Timestamp)
               </label>
               <input
+                id="forecast-origin-input"
                 type="datetime-local"
                 value={origin}
-                onChange={(e) => setOrigin(e.target.value)}
+                onChange={(e) => {
+                  setOrigin(e.target.value)
+                  if (validationError) setValidationError(null)
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
@@ -155,6 +185,22 @@ export function EnergyForecastPage() {
           </div>
         </form>
       </Card>
+
+      {initError && (
+        <ErrorBanner
+          title="Initial Data Load Warning"
+          message={initError.message}
+          code={initError.code}
+          onRetry={loadInitialData}
+        />
+      )}
+
+      {validationError && (
+        <ErrorBanner
+          title="Invalid Forecast Origin"
+          message={validationError}
+        />
+      )}
 
       {error && (
         <ErrorBanner

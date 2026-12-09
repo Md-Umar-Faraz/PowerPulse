@@ -47,3 +47,28 @@ export function formatKwh(val: number | null | undefined, digits = 3): string {
   if (val === null || val === undefined || Number.isNaN(val)) return '—'
   return `${val.toFixed(digits)} kWh`
 }
+
+export function isValidNaiveDateTimeInput(value: string): boolean {
+  const trimmed = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed)
+  if (!match) return false
+  const [, yStr, mStr, dStr, hhStr, mmStr, ssStr] = match
+  const y = Number(yStr)
+  const m = Number(mStr)
+  const d = Number(dStr)
+  const hh = Number(hhStr)
+  const mm = Number(mmStr)
+  const ss = ssStr ? Number(ssStr) : 0
+  if (m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) {
+    return false
+  }
+  const dt = new Date(Date.UTC(y, m - 1, d, hh, mm, ss))
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d &&
+    dt.getUTCHours() === hh &&
+    dt.getUTCMinutes() === mm &&
+    dt.getUTCSeconds() === ss
+  )
+}

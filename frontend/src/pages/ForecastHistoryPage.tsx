@@ -39,8 +39,8 @@ export function ForecastHistoryPage() {
       })
       setRuns(resp.items)
       setTotal(resp.total)
-      if (!selectedRunId && resp.items.length > 0) {
-        setSelectedRunId(resp.items[0].run_id)
+      if (resp.items.length > 0) {
+        setSelectedRunId((prev) => prev ?? resp.items[0].run_id)
       }
     } catch (err) {
       setListError(
@@ -51,7 +51,7 @@ export function ForecastHistoryPage() {
     } finally {
       setLoadingList(false)
     }
-  }, [selectedRunId])
+  }, [])
 
   useEffect(() => {
     void loadRuns(modelFilter, offset)

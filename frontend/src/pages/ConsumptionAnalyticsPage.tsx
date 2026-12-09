@@ -3,7 +3,12 @@ import { ChevronLeft, ChevronRight, Filter } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ConsumptionRecord } from '../types/api'
-import { addHoursNaive, formatKwh, formatNaiveTimestamp } from '../utils/format'
+import {
+  addHoursNaive,
+  formatKwh,
+  formatNaiveTimestamp,
+  isValidNaiveDateTimeInput,
+} from '../utils/format'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
@@ -18,10 +23,26 @@ export function ConsumptionAnalyticsPage() {
 
   const [initialized, setInitialized] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [validationError, setValidationError] = useState<string | null>(null)
   const [error, setError] = useState<NormalizedApiError | null>(null)
   const [records, setRecords] = useState<ConsumptionRecord[]>([])
   const [total, setTotal] = useState(0)
   const [latestTs, setLatestTs] = useState<string | null>(null)
+
+  const validateDateRange = (qStart: string, qEnd: string): string | null => {
+    const trimmedStart = qStart.trim()
+    const trimmedEnd = qEnd.trim()
+    if (trimmedStart && !isValidNaiveDateTimeInput(trimmedStart)) {
+      return 'Start timestamp must be a valid date and time (YYYY-MM-DDTHH:MM).'
+    }
+    if (trimmedEnd && !isValidNaiveDateTimeInput(trimmedEnd)) {
+      return 'End timestamp must be a valid date and time (YYYY-MM-DDTHH:MM).'
+    }
+    if (trimmedStart && trimmedEnd && trimmedStart.slice(0, 16) > trimmedEnd.slice(0, 16)) {
+      return 'Start timestamp cannot be later than end timestamp.'
+    }
+    return null
+  }
 
   const fetchConsumption = useCallback(
     async (qStart: string, qEnd: string, qInvalid: boolean, qLimit: number, qOffset: number) => {
@@ -82,6 +103,12 @@ export function ConsumptionAnalyticsPage() {
 
   const handleApply = (e: React.FormEvent) => {
     e.preventDefault()
+    const rangeError = validateDateRange(start, end)
+    if (rangeError) {
+      setValidationError(rangeError)
+      return
+    }
+    setValidationError(null)
     setOffset(0)
     void fetchConsumption(start, end, includeInvalid, limit, 0)
   }
@@ -95,10 +122,17 @@ export function ConsumptionAnalyticsPage() {
     setIncludeInvalid(false)
     setLimit(168)
     setOffset(0)
+    setValidationError(null)
     void fetchConsumption(defaultStart, defaultEnd, false, 168, 0)
   }
 
   const handlePage = (nextOffset: number) => {
+    const rangeError = validateDateRange(start, end)
+    if (rangeError) {
+      setValidationError(rangeError)
+      return
+    }
+    setValidationError(null)
     setOffset(nextOffset)
     void fetchConsumption(start, end, includeInvalid, limit, nextOffset)
   }
@@ -109,26 +143,40 @@ export function ConsumptionAnalyticsPage() {
         title="Filter Historical Observations"
         subtitle="Timestamps are naive dataset local hours (2006-12-16 17:00 to 2010-11-26 21:00)"
       >
-        <form onSubmit={handleApply} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <form onSubmit={handleApply} noValidate className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+            <label
+              htmlFor="consumption-start-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
               Start Timestamp
             </label>
             <input
+              id="consumption-start-input"
               type="datetime-local"
               value={start}
-              onChange={(e) => setStart(e.target.value)}
+              onChange={(e) => {
+                setStart(e.target.value)
+                if (validationError) setValidationError(null)
+              }}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+            <label
+              htmlFor="consumption-end-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
               End Timestamp
             </label>
             <input
+              id="consumption-end-input"
               type="datetime-local"
               value={end}
-              onChange={(e) => setEnd(e.target.value)}
+              onChange={(e) => {
+                setEnd(e.target.value)
+                if (validationError) setValidationError(null)
+              }}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
@@ -178,6 +226,13 @@ export function ConsumptionAnalyticsPage() {
           </div>
         </form>
       </Card>
+
+      {validationError && (
+        <ErrorBanner
+          title="Invalid Date Range"
+          message={validationError}
+        />
+      )}
 
       {error && (
         <ErrorBanner
