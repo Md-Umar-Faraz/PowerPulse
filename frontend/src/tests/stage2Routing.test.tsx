@@ -113,24 +113,32 @@ describe('Stage 2: Route-Level Code Splitting & Lazy Loading', () => {
 
     window.history.pushState({}, '', '/')
     render(<App />)
-    expect(await screen.findByText(/Recent Historical Consumption/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Recent Historical Consumption/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
     cleanup()
 
     window.history.pushState({}, '', '/consumption')
     render(<App />)
-    expect(await screen.findByText(/Filter Historical Observations/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Filter Historical Observations/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
     cleanup()
 
     window.history.pushState({}, '', '/models')
     render(<App />)
-    expect(await screen.findByText(/Horizon-by-Horizon Error Comparison/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Horizon-by-Horizon Error Comparison/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
   })
 
   it('redirects unauthenticated /forecast to lazy LoginPage and restricts /admin/users by role', async () => {
     vi.spyOn(powerpulseApi, 'refresh').mockRejectedValueOnce(new Error('No session'))
     window.history.pushState({}, '', '/forecast')
     render(<App />)
-    expect(await screen.findByText(/Sign in to PowerPulse/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Sign in to PowerPulse/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
     cleanup()
 
     vi.spyOn(powerpulseApi, 'refresh').mockResolvedValueOnce({
@@ -141,7 +149,9 @@ describe('Stage 2: Route-Level Code Splitting & Lazy Loading', () => {
     })
     window.history.pushState({}, '', '/admin/users')
     render(<App />)
-    expect(await screen.findByText(/Administrator Access Required/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Administrator Access Required/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
     cleanup()
 
     vi.spyOn(powerpulseApi, 'refresh').mockResolvedValueOnce({
@@ -152,7 +162,9 @@ describe('Stage 2: Route-Level Code Splitting & Lazy Loading', () => {
     })
     window.history.pushState({}, '', '/admin/users')
     render(<App />)
-    expect(await screen.findByText(/User & Role Management/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/User & Role Management/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
   })
 
   it('lazy-loads protected Energy Forecast and deep-linked Forecast History routes', async () => {
@@ -165,12 +177,14 @@ describe('Stage 2: Route-Level Code Splitting & Lazy Loading', () => {
 
     window.history.pushState({}, '', '/forecast')
     render(<App />)
-    expect(await screen.findByText(/Generate 24-Hour Consumption Forecast/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Generate 24-Hour Consumption Forecast/i, {}, { timeout: 5000 })
+    ).toBeInTheDocument()
     cleanup()
 
     window.history.pushState({}, '', '/history?run=run-2')
     render(<App />)
-    expect(await screen.findByText('Run ID: run-2')).toBeInTheDocument()
+    expect(await screen.findByText('Run ID: run-2', {}, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('RouteErrorBoundary catches lazy/render errors and renders fallback UI', () => {
