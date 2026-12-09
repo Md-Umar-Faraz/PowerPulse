@@ -3,7 +3,14 @@
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_app_settings, get_current_user
+from app.api.dependencies import (
+    get_app_settings,
+    get_current_user,
+    rate_limit_login,
+    rate_limit_refresh,
+    rate_limit_register,
+    verify_csrf_origin,
+)
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError
 from app.db.models import User
@@ -55,6 +62,7 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
 def register(
     payload: UserRegisterRequest,
     response: Response,
+    _rl: None = Depends(rate_limit_register),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthTokenResponse:
@@ -74,6 +82,7 @@ def register(
 def login(
     payload: UserLoginRequest,
     response: Response,
+    _rl: None = Depends(rate_limit_login),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthTokenResponse:
@@ -88,6 +97,8 @@ def login(
 def refresh(
     request: Request,
     response: Response,
+    _csrf: None = Depends(verify_csrf_origin),
+    _rl: None = Depends(rate_limit_refresh),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthTokenResponse:
@@ -107,6 +118,7 @@ def refresh(
 def logout(
     request: Request,
     response: Response,
+    _csrf: None = Depends(verify_csrf_origin),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> LogoutResponse:

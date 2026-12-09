@@ -45,6 +45,30 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
+    # Rate Limiting (sliding window)
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_AUTH_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_REGISTER_MAX: int = Field(default=5, ge=1, le=1000)
+    RATE_LIMIT_LOGIN_MAX: int = Field(default=10, ge=1, le=1000)
+    RATE_LIMIT_REFRESH_MAX: int = Field(default=30, ge=1, le=1000)
+    RATE_LIMIT_FORECAST_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_FORECAST_MAX: int = Field(default=20, ge=1, le=1000)
+
+    # HTTP Security, Proxy Trust & Host Validation
+    HTTPS_ENABLED: bool = False
+    TRUSTED_PROXY_CIDRS: list[str] = [
+        "127.0.0.1/32",
+        "::1/128",
+    ]
+    ALLOWED_HOSTS: list[str] = [
+        "localhost",
+        "127.0.0.1",
+        "backend",
+        "testserver",
+        "*.localhost",
+    ]
+    CSRF_TRUSTED_ORIGINS: list[str] = []
+
     CORS_ORIGINS: list[str] = [
         "http://localhost:5173",
         "http://localhost:3000",
@@ -61,12 +85,21 @@ class Settings(BaseSettings):
         return path
 
     @model_validator(mode="after")
-    def _validate_jwt_secret(self) -> "Settings":
+    def _validate_security_settings(self) -> "Settings":
         if not self.JWT_SECRET_KEY:
             if self.ENVIRONMENT == "production":
                 raise ValueError("JWT_SECRET_KEY must be explicitly set in production.")
             # Ephemeral per-process fallback for local tests only
             self.JWT_SECRET_KEY = secrets.token_urlsafe(32)
+
+        if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
+            raise ValueError("COOKIE_SECURE must be True when COOKIE_SAMESITE is 'none'.")
+
+        if self.ENVIRONMENT == "production":
+            if not self.COOKIE_SECURE:
+                raise ValueError("COOKIE_SECURE must be True when ENVIRONMENT is 'production'.")
+            if not self.HTTPS_ENABLED:
+                raise ValueError("HTTPS_ENABLED must be True when ENVIRONMENT is 'production'.")
         return self
 
 

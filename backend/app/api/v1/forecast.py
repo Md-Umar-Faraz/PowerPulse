@@ -5,7 +5,11 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user, get_model_registry
+from app.api.dependencies import (
+    get_current_user,
+    get_model_registry,
+    rate_limit_forecast,
+)
 from app.db.models import User
 from app.db.session import get_db
 from app.ml.model_registry import ModelRegistry
@@ -31,6 +35,7 @@ router = APIRouter(prefix="/forecast", tags=["Forecasts"])
 )
 def create_forecast(
     payload: ForecastGenerateRequest,
+    _rl: None = Depends(rate_limit_forecast),
     db: Session = Depends(get_db),
     registry: ModelRegistry = Depends(get_model_registry),
     current_user: User = Depends(get_current_user),

@@ -8,7 +8,7 @@ import { ProtectedRoute } from '../components/auth/ProtectedRoute'
 import { LoginPage } from '../pages/LoginPage'
 import { RegisterPage } from '../pages/RegisterPage'
 import { OverviewPage } from '../pages/OverviewPage'
-import { apiClient, getAccessToken, setAccessToken } from '../api/client'
+import { apiClient, extractApiError, getAccessToken, setAccessToken } from '../api/client'
 import { powerpulseApi } from '../api/powerpulse'
 import type { UserResponse } from '../types/api'
 
@@ -283,5 +283,44 @@ describe('PowerPulse Frontend Authentication', () => {
     expect(me.email).toBe('jane@powerpulse.local')
     expect(callCount).toBe(2)
     expect(getAccessToken()).toBe('fresh-access-token')
+  })
+
+  it('formats 429 rate-limit responses with Retry-After cleanly in UI and error normalizer', async () => {
+    const err429 = {
+      isAxiosError: true,
+      response: {
+        status: 429,
+        headers: { 'retry-after': '45' },
+        data: {
+          error: {
+            code: 'rate_limit_exceeded',
+            message: 'Rate limit exceeded.',
+            details: { retry_after_seconds: 45 },
+          },
+        },
+      },
+    }
+    const normalized = extractApiError(err429)
+    expect(normalized.status).toBe(429)
+    expect(normalized.code).toBe('rate_limit_exceeded')
+    expect(normalized.retryAfterSeconds).toBe(45)
+    expect(normalized.message).toContain('45 second(s)')
+
+    vi.spyOn(powerpulseApi, 'refresh').mockRejectedValueOnce(new Error('No session'))
+    vi.spyOn(powerpulseApi, 'login').mockRejectedValueOnce(normalized)
+
+    const user = userEvent.setup()
+    renderWithProviders(
+      ['/login'],
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>
+    )
+
+    await user.type(await screen.findByLabelText(/email address/i), 'jane@powerpulse.local')
+    await user.type(screen.getByLabelText(/^password$/i), 'StrongPass123')
+    await user.click(screen.getByRole('button', { name: /sign in/i }))
+
+    expect(await screen.findByText(/please wait 45 second\(s\)/i)).toBeInTheDocument()
   })
 })

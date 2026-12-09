@@ -93,13 +93,21 @@ export class NormalizedApiError extends Error {
   status?: number
   code: string
   details?: Record<string, unknown>
+  retryAfterSeconds?: number
 
-  constructor(message: string, code: string, status?: number, details?: Record<string, unknown>) {
+  constructor(
+    message: string,
+    code: string,
+    status?: number,
+    details?: Record<string, unknown>,
+    retryAfterSeconds?: number
+  ) {
     super(message)
     this.name = 'NormalizedApiError'
     this.code = code
     this.status = status
     this.details = details
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -115,13 +123,41 @@ export function extractApiError(err: unknown): NormalizedApiError {
       )
     }
 
-    const { status, data } = axiosErr.response
+    const { status, data, headers } = axiosErr.response
+    const rawRetryAfter = headers?.['retry-after']
+    const parsedRetryAfter = rawRetryAfter ? Number(rawRetryAfter) : undefined
+
     if (data && typeof data === 'object' && 'error' in data && data.error) {
+      const retrySecs =
+        Number.isFinite(parsedRetryAfter)
+          ? parsedRetryAfter
+          : typeof data.error.details?.retry_after_seconds === 'number'
+            ? data.error.details.retry_after_seconds
+            : undefined
+      const msg =
+        status === 429 && retrySecs
+          ? `Too many requests. Please wait ${retrySecs} second(s) before trying again.`
+          : data.error.message || `Request failed with status ${status}`
+
       return new NormalizedApiError(
-        data.error.message || `Request failed with status ${status}`,
+        msg,
         data.error.code || 'api_error',
         status,
-        data.error.details
+        data.error.details,
+        retrySecs
+      )
+    }
+
+    if (status === 429) {
+      const retryMsg = Number.isFinite(parsedRetryAfter)
+        ? `Too many requests. Please wait ${parsedRetryAfter} second(s) before trying again.`
+        : 'Too many requests. Please wait a moment before trying again.'
+      return new NormalizedApiError(
+        retryMsg,
+        'rate_limit_exceeded',
+        status,
+        undefined,
+        Number.isFinite(parsedRetryAfter) ? parsedRetryAfter : undefined
       )
     }
 

@@ -79,3 +79,8 @@ class ConflictError(PowerPulseError):
 class UserNotFoundError(PowerPulseError):
     status_code = 404
     code = "user_not_found"
+
+
+class CsrfError(PowerPulseError):
+    status_code = 403
+    code = "csrf_validation_failed"
