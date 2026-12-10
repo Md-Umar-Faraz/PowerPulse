@@ -41,7 +41,9 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
       HTTPS_ENABLED: ${HTTPS_ENABLED:-false}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-["127.0.0.1/32","::1/128","172.16.0.0/12"]}
+      # Never inject a fallback in production; empty value allows development loopback default via env_ignore_empty
+      # while ENVIRONMENT=production fails startup unless TRUSTED_PROXY_CIDRS is explicitly configured.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_REGISTER_MAX: ${RATE_LIMIT_REGISTER_MAX:-5}
       RATE_LIMIT_LOGIN_MAX: ${RATE_LIMIT_LOGIN_MAX:-10}
@@ -50,8 +52,8 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-["localhost","127.0.0.1","backend","testserver","*.localhost"]}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://localhost:3000","http://localhost:8080"]}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    ports:
-      - "${BACKEND_PORT:-8000}:8000"
+    expose:
+      - "8000"
     volumes:
       - ./data/processed:/app/data/processed:ro
       - ./ml/models:/app/ml/models:ro
@@ -75,8 +77,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    ports:
-      - "${FRONTEND_PORT:-3000}:80"
+    expose:
+      - "80"
     networks:
       - powerpulse_net
 
