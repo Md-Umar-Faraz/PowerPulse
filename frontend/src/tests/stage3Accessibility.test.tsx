@@ -393,4 +393,98 @@ describe('Stage 3: Accessibility & Historical Context', () => {
     expect(regPassword.getAttribute('aria-describedby')).toContain('reg-password-hint')
     expect(regPassword.getAttribute('aria-describedby')).toContain('reg-validation-error')
   })
+
+  it('fixes Phase 4 model copy, wrapping, table scope, auth landmarks, and consumption aria-invalid', async () => {
+    vi.spyOn(powerpulseApi, 'refresh').mockRejectedValue(new Error('No session'))
+    const user = userEvent.setup()
+
+    // 1. Login & Register landmarks + skip link
+    renderWithProviders(
+      ['/login'],
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>
+    )
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Skip to main content' })).toHaveAttribute('href', '#main-content')
+    cleanup()
+
+    renderWithProviders(
+      ['/register'],
+      <Routes>
+        <Route path="/register" element={<RegisterPage />} />
+      </Routes>
+    )
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Skip to main content' })).toHaveAttribute('href', '#main-content')
+    cleanup()
+
+    // 2. ModelPerformancePage non-selected subtitle, break-all, and th scope="col"
+    vi.spyOn(powerpulseApi, 'getModelEvaluations').mockResolvedValueOnce({
+      ...SAMPLE_EVALS,
+      summaries: [
+        {
+          model_name: 'GradientBoosting',
+          overall_test_mae: 0.43,
+          overall_test_rmse: 0.62,
+          overall_val_mae: 0.4866,
+          overall_val_rmse: 0.69,
+          peak_test_mae: 0.72,
+          peak_test_rmse: 0.91,
+          avg_improvement_mae_pct: 25.0,
+          avg_improvement_rmse_pct: 22.0,
+          is_selected: true,
+          selection_criteria: 'Lowest overall validation MAE',
+        },
+        {
+          model_name: 'RandomForest',
+          overall_test_mae: 0.451,
+          overall_test_rmse: 0.64,
+          overall_val_mae: 0.492,
+          overall_val_rmse: 0.71,
+          peak_test_mae: 0.75,
+          peak_test_rmse: 0.94,
+          avg_improvement_mae_pct: 21.0,
+          avg_improvement_rmse_pct: 19.0,
+          is_selected: false,
+          selection_criteria: 'Lowest overall validation MAE',
+        },
+      ],
+    })
+    renderWithProviders(
+      ['/models'],
+      <Routes>
+        <Route path="/models" element={<ModelPerformancePage />} />
+      </Routes>
+    )
+    expect(await screen.findByText('Baseline ML comparison model')).toBeInTheDocument()
+    expect(screen.getByText('Lowest overall validation MAE')).toBeInTheDocument()
+    const colHeaders = screen.getAllByRole('columnheader')
+    expect(colHeaders.length).toBe(8)
+    colHeaders.forEach((th) => expect(th).toHaveAttribute('scope', 'col'))
+    cleanup()
+
+    // 3. ConsumptionAnalyticsPage date validation aria-invalid + aria-describedby + th scope="col"
+    renderWithProviders(
+      ['/consumption'],
+      <Routes>
+        <Route path="/consumption" element={<ConsumptionAnalyticsPage />} />
+      </Routes>
+    )
+    const startInput = await screen.findByLabelText('Start Timestamp')
+    const endInput = screen.getByLabelText('End Timestamp')
+    await user.clear(startInput)
+    await user.type(startInput, '2010-11-26T20:00')
+    await user.clear(endInput)
+    await user.type(endInput, '2010-11-19T21:00')
+    await user.click(screen.getByRole('button', { name: /apply/i }))
+    expect(startInput).toHaveAttribute('aria-invalid', 'true')
+    expect(startInput).toHaveAttribute('aria-describedby', 'consumption-date-error')
+    expect(endInput).toHaveAttribute('aria-invalid', 'true')
+    expect(endInput).toHaveAttribute('aria-describedby', 'consumption-date-error')
+    const consumptionHeaders = screen.getAllByRole('columnheader')
+    consumptionHeaders.forEach((th) => expect(th).toHaveAttribute('scope', 'col'))
+  })
 })

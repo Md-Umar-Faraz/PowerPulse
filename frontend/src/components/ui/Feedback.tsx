@@ -2,8 +2,12 @@ import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
 
 export function LoadingState({ message = 'Loading data...' }: { message?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-12 text-sm text-slate-500 dark:text-slate-400">
-      <Loader2 className="h-6 w-6 animate-spin text-emerald-600 dark:text-emerald-400" />
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-col items-center justify-center gap-3 py-12 text-sm text-slate-500 dark:text-slate-400"
+    >
+      <Loader2 className="h-6 w-6 animate-spin text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
       <span>{message}</span>
     </div>
   )

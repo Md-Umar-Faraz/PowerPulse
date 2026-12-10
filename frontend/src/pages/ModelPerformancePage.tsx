@@ -62,7 +62,7 @@ export function ModelPerformancePage() {
             <Card
               key={sum.model_name}
               title={sum.model_name}
-              subtitle={sum.selection_criteria}
+              subtitle={sum.is_selected ? sum.selection_criteria : 'Baseline ML comparison model'}
               action={
                 sum.is_selected ? (
                   <Badge variant="emerald">
@@ -118,7 +118,7 @@ export function ModelPerformancePage() {
                     {familyInfo.sample_horizon_metadata.model_type}
                   </span>{' '}
                   · {familyInfo.supported_horizons.length} horizons · Hyperparameters:{' '}
-                  <span className="font-mono">
+                  <span className="font-mono break-all">
                     {JSON.stringify(familyInfo.sample_horizon_metadata.hyperparameters)}
                   </span>
                 </div>
@@ -170,14 +170,14 @@ export function ModelPerformancePage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <tr>
-                <th className="pb-2.5 font-medium">Model</th>
-                <th className="pb-2.5 font-medium">Horizon</th>
-                <th className="pb-2.5 text-right font-medium">Val MAE</th>
-                <th className="pb-2.5 text-right font-medium">Test MAE</th>
-                <th className="pb-2.5 text-right font-medium">Test RMSE</th>
-                <th className="pb-2.5 text-right font-medium">Peak MAE</th>
-                <th className="pb-2.5 text-right font-medium">Baseline MAE</th>
-                <th className="pb-2.5 text-right font-medium">Gain (%)</th>
+                <th scope="col" className="pb-2.5 font-medium">Model</th>
+                <th scope="col" className="pb-2.5 font-medium">Horizon</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Val MAE</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Test MAE</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Test RMSE</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Peak MAE</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Baseline MAE</th>
+                <th scope="col" className="pb-2.5 text-right font-medium">Gain (%)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">

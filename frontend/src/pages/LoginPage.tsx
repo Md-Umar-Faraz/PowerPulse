@@ -71,7 +71,14 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
-      <div className="absolute right-4 top-4">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-emerald-600 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
+      <header className="absolute right-4 top-4">
         <button
           type="button"
           onClick={toggleTheme}
@@ -84,9 +91,9 @@ export function LoginPage() {
             <Moon className="h-4 w-4" aria-hidden="true" />
           )}
         </button>
-      </div>
+      </header>
 
-      <div className="mx-auto w-full max-w-md">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-md focus:outline-none">
         <div className="mb-8 flex flex-col items-center text-center">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
             <BarChart3 className="h-6 w-6" aria-hidden="true" />
@@ -219,7 +226,7 @@ export function LoginPage() {
             </Link>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   )
 }

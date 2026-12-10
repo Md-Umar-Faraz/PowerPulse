@@ -251,7 +251,7 @@ export function DashboardLayout() {
         {/* Main Content Area */}
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 sm:px-6">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 ref={menuButtonRef}
                 type="button"
@@ -268,9 +268,9 @@ export function DashboardLayout() {
               </h1>
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
               {isAuthenticated && user ? (
-                <div className="flex items-center gap-2 sm:gap-3">
+                <div className="flex shrink-0 items-center gap-2 sm:gap-3">
                   <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800 sm:flex">
                     <UserIcon className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                     <span className="max-w-[140px] truncate font-medium text-slate-800 dark:text-slate-200">
@@ -282,7 +282,7 @@ export function DashboardLayout() {
                     type="button"
                     onClick={handleLogout}
                     aria-label="Sign out"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="hidden sm:inline">Sign Out</span>
@@ -292,7 +292,7 @@ export function DashboardLayout() {
                 <div className="flex items-center gap-2">
                   <Link
                     to="/login"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
                   >
                     <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                     Sign In
@@ -321,18 +321,17 @@ export function DashboardLayout() {
             </div>
           </header>
 
-          {/* Compact Historical Context Strip (always visible on mobile & desktop without wasting space) */}
-          <div className="border-b border-slate-200/80 bg-slate-100/70 px-4 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400 sm:px-6 lg:hidden">
-            Historical UCI Dataset: <span className="font-mono font-medium">2006-12-16</span> to{' '}
-            <span className="font-mono font-medium">2010-11-26</span> (archived observations)
-          </div>
-
           <main
             ref={mainContentRef}
             id="main-content"
             tabIndex={-1}
             className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none sm:px-6"
           >
+            {/* Compact Historical Context Strip (inside main landmark for screen readers) */}
+            <div className="-mx-4 -mt-6 mb-6 border-b border-slate-200/80 bg-slate-100/70 px-4 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400 sm:-mx-6 sm:px-6 lg:hidden">
+              Historical UCI Dataset: <span className="font-mono font-medium">2006-12-16</span> to{' '}
+              <span className="font-mono font-medium">2010-11-26</span> (archived observations)
+            </div>
             <Outlet />
           </main>
         </div>

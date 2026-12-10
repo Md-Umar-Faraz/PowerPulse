@@ -29,11 +29,11 @@ export function StatCard({
           <p className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {label}
           </p>
-          <p className="mt-2 truncate text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          <p className="mt-2 break-words text-xl font-semibold tracking-tight text-slate-900 dark:text-white xl:text-2xl">
             {value}
           </p>
           {helper && (
-            <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">{helper}</p>
+            <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{helper}</p>
           )}
         </div>
         <div className={`rounded-lg p-2.5 ${ACCENT_CLASSES[accent]}`}>

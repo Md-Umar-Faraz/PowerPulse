@@ -302,11 +302,11 @@ export function OverviewPage() {
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <tr>
-                    <th className="pb-2.5 font-medium">Origin</th>
-                    <th className="pb-2.5 font-medium">Model</th>
-                    <th className="pb-2.5 font-medium">Source</th>
-                    <th className="pb-2.5 font-medium">Generated</th>
-                    <th className="pb-2.5 text-right font-medium">Inspect</th>
+                    <th scope="col" className="pb-2.5 font-medium">Origin</th>
+                    <th scope="col" className="pb-2.5 font-medium">Model</th>
+                    <th scope="col" className="pb-2.5 font-medium">Source</th>
+                    <th scope="col" className="pb-2.5 font-medium">Generated</th>
+                    <th scope="col" className="pb-2.5 text-right font-medium">Inspect</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">

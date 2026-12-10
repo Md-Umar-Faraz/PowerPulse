@@ -165,6 +165,8 @@ export function ConsumptionAnalyticsPage() {
               id="consumption-start-input"
               type="datetime-local"
               value={start}
+              aria-invalid={Boolean(validationError)}
+              aria-describedby={validationError ? 'consumption-date-error' : undefined}
               onChange={(e) => {
                 setStart(e.target.value)
                 if (validationError) setValidationError(null)
@@ -183,6 +185,8 @@ export function ConsumptionAnalyticsPage() {
               id="consumption-end-input"
               type="datetime-local"
               value={end}
+              aria-invalid={Boolean(validationError)}
+              aria-describedby={validationError ? 'consumption-date-error' : undefined}
               onChange={(e) => {
                 setEnd(e.target.value)
                 if (validationError) setValidationError(null)
@@ -242,10 +246,12 @@ export function ConsumptionAnalyticsPage() {
       </Card>
 
       {validationError && (
-        <ErrorBanner
-          title="Invalid Date Range"
-          message={validationError}
-        />
+        <div id="consumption-date-error">
+          <ErrorBanner
+            title="Invalid Date Range"
+            message={validationError}
+          />
+        </div>
       )}
 
       {error && (
@@ -310,12 +316,12 @@ export function ConsumptionAnalyticsPage() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <tr>
-                      <th className="pb-2.5 font-medium">Timestamp</th>
-                      <th className="pb-2.5 font-medium">Energy</th>
-                      <th className="pb-2.5 font-medium">Minutes</th>
-                      <th className="pb-2.5 font-medium">Coverage</th>
-                      <th className="pb-2.5 font-medium">Status</th>
-                      <th className="pb-2.5 font-medium">Split</th>
+                      <th scope="col" className="pb-2.5 font-medium">Timestamp</th>
+                      <th scope="col" className="pb-2.5 font-medium">Energy</th>
+                      <th scope="col" className="pb-2.5 font-medium">Minutes</th>
+                      <th scope="col" className="pb-2.5 font-medium">Coverage</th>
+                      <th scope="col" className="pb-2.5 font-medium">Status</th>
+                      <th scope="col" className="pb-2.5 font-medium">Split</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
