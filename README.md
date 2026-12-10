@@ -265,7 +265,23 @@ python ml/test_ml.py
 
 ---
 
-## 9. Known Limitations
+## 9. Dataset Attribution & Licensing
+
+PowerPulse uses data derived from the public **Individual Household Electric Power Consumption** dataset:
+
+- **Dataset Title:** Individual Household Electric Power Consumption
+- **Original Creators & Source:** Georges Hebrail and Alice Berard, hosted on the **UCI Machine Learning Repository** ([dataset page](https://archive.ics.uci.edu/dataset/235/individual+household+electric+power+consumption))
+- **DOI:** [10.24432/C58K54](https://doi.org/10.24432/C58K54)
+- **License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
+- **Original vs. Derived Artifacts:**
+  - *Original dataset (not tracked in Git):* `2,075,259` minute-resolution household measurements from Sceaux, France, spanning December 2006 to November 2010.
+  - *Processed derivatives in this repository (`data/processed/`):* Hourly aggregated consumption (`hourly_energy.csv`, `34,589` hourly rows covering `2006-12-16` to `2010-11-26`), chronological train/validation/test split metadata (`split_metadata.json`), baseline/model evaluation summaries (`baseline_results.csv`, `model_comparison.csv`, `evaluation_report.json`), and sample 24-hour forecast artifacts (`forecast_24h.csv`).
+
+PowerPulse transforms the original minute-level measurements into hourly aggregated data and derives additional forecasting, evaluation, and reference artifacts. These are modified derivatives of the original dataset.
+
+---
+
+## 10. Known Limitations
 
 1. **Historical UCI Dataset Only:** Covers `2006-12-16` to `2010-11-26` (no live smart-meter ingestion or real-time telemetry).
 2. **Single-Worker Rate Limiter:** `SlidingWindowRateLimiter` uses process-local memory and assumes `--workers 1`. Horizontal scaling across multiple backend replicas requires a shared store (e.g., Redis).
