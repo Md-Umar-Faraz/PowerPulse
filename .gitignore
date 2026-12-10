@@ -28,12 +28,19 @@ frontend/dist/
 node_modules/
 dist/
 build/
+*.tsbuildinfo
 
-# Temporary / local DB files & logs
+# Temporary / local DB files, backups, certs & logs
 *.sqlite3
 *.db
+*.dump
+*.sql
+*.pem
+*.key
+*.crt
 *.log
 *.tmp
+backups/
 
 # Large raw/model/feature binaries (>25MB; preserved locally, not tracked in Git)
 data/raw/
