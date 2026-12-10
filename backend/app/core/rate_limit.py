@@ -39,12 +39,15 @@ def get_trusted_client_ip(request: Request, settings: Settings) -> str:
     if not _ip_in_cidrs(peer_ip, settings.TRUSTED_PROXY_CIDRS):
         return peer_ip
 
-    # Prefer X-Real-IP set directly by Nginx ($remote_addr) if valid IP
+    # Prefer X-Real-IP only if it is a valid non-proxy client IP; in two-hop setups
+    # (Caddy -> Nginx -> FastAPI), Nginx sets X-Real-IP to Caddy's IP, so fall through
+    # to right-to-left X-Forwarded-For inspection when X-Real-IP is a trusted proxy.
     x_real_ip = request.headers.get("x-real-ip", "").strip()
     if x_real_ip:
         try:
             ipaddress.ip_address(x_real_ip)
-            return x_real_ip
+            if not _ip_in_cidrs(x_real_ip, settings.TRUSTED_PROXY_CIDRS):
+                return x_real_ip
         except ValueError:
             pass
 

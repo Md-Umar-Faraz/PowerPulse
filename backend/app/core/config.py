@@ -1,5 +1,6 @@
 """Application settings loaded from environment variables."""
 
+import ipaddress
 import secrets
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(".env", str(PROJECT_ROOT / "config" / ".env")),
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
@@ -76,6 +78,17 @@ class Settings(BaseSettings):
     ]
     LOG_LEVEL: str = "INFO"
 
+    @field_validator("TRUSTED_PROXY_CIDRS")
+    @classmethod
+    def _validate_trusted_proxy_cidrs(cls, value: list[str]) -> list[str]:
+        validated: list[str] = []
+        for raw in value:
+            net = ipaddress.ip_network(raw.strip(), strict=False)
+            if net.prefixlen == 0:
+                raise ValueError(f"Wildcard CIDR '{raw}' is not allowed in TRUSTED_PROXY_CIDRS.")
+            validated.append(str(net))
+        return validated
+
     @field_validator("DATA_PROCESSED_DIR", "ML_MODELS_DIR", mode="before")
     @classmethod
     def _resolve_path(cls, value: str | Path) -> Path:
@@ -95,11 +108,16 @@ class Settings(BaseSettings):
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             raise ValueError("COOKIE_SECURE must be True when COOKIE_SAMESITE is 'none'.")
 
+        if not self.TRUSTED_PROXY_CIDRS:
+            raise ValueError("TRUSTED_PROXY_CIDRS must contain at least one valid CIDR.")
+
         if self.ENVIRONMENT == "production":
             if not self.COOKIE_SECURE:
                 raise ValueError("COOKIE_SECURE must be True when ENVIRONMENT is 'production'.")
             if not self.HTTPS_ENABLED:
                 raise ValueError("HTTPS_ENABLED must be True when ENVIRONMENT is 'production'.")
+            if "TRUSTED_PROXY_CIDRS" not in self.model_fields_set:
+                raise ValueError("TRUSTED_PROXY_CIDRS must be explicitly set in production.")
         return self
 
 

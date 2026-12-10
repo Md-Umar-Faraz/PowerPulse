@@ -300,6 +300,26 @@ def test_alembic_upgrade_downgrade_cycle(tmp_path: Path, monkeypatch: pytest.Mon
     command.upgrade(cfg, "head")
 
 
+def test_alembic_resolves_script_location_from_any_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify alembic.ini resolves script_location reliably regardless of working directory."""
+    backend_dir = Path(__file__).resolve().parents[1]
+    other_dir = tmp_path / "arbitrary_cwd"
+    other_dir.mkdir()
+    monkeypatch.chdir(other_dir)
+
+    db_file = tmp_path / "alembic_cwd.sqlite3"
+    monkeypatch.setenv("ALEMBIC_DATABASE_URL", f"sqlite+pysqlite:///{db_file}")
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    command.upgrade(cfg, "head")
+    eng = create_db_engine(f"sqlite+pysqlite:///{db_file}")
+    assert "users" in set(inspect(eng).get_table_names())
+    eng.dispose()
+
+
 def _yield_sess(engine):
     with Session(engine) as session:
         yield session

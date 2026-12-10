@@ -184,6 +184,97 @@ def test_proxy_trust_prevents_xff_spoofing(monkeypatch: pytest.MonkeyPatch) -> N
     )
     assert get_trusted_client_ip(multi_hop_xff, proxy_settings) == "198.51.100.77"
 
+    # Narrow Docker subnet CIDR rejects unrelated 172.x bridges while trusting actual Nginx subnet
+    exact_subnet_settings = _make_settings(
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128", "172.21.0.0/16"]
+    )
+    nginx_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.21.0.4"),
+        headers={"x-real-ip": "198.51.100.12", "x-forwarded-for": "198.51.100.12"},
+    )
+    assert get_trusted_client_ip(nginx_req, exact_subnet_settings) == "198.51.100.12"
+
+    other_bridge_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.20.0.9"),
+        headers={"x-real-ip": "198.51.100.12", "x-forwarded-for": "198.51.100.12"},
+    )
+    assert get_trusted_client_ip(other_bridge_req, exact_subnet_settings) == "172.20.0.9"
+
+    # Two-hop proxy chain (Browser -> Caddy 172.21.0.5 -> Nginx 172.21.0.4 -> FastAPI):
+    # Nginx sets X-Real-IP to Caddy's IP (trusted), so FastAPI walks XFF right-to-left to client IP.
+    two_hop_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.21.0.4"),
+        headers={
+            "x-real-ip": "172.21.0.5",
+            "x-forwarded-for": "1.2.3.4, 203.0.113.50, 172.21.0.5",
+        },
+    )
+    assert get_trusted_client_ip(two_hop_req, exact_subnet_settings) == "203.0.113.50"
+
+
+def test_rate_limit_isolation_across_two_hop_proxy_clients(
+    monkeypatch: pytest.MonkeyPatch,
+    seeded_engine,
+) -> None:
+    """Distinct client IPs behind Caddy + Nginx must have independent rate-limit buckets."""
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", '["127.0.0.1/32","172.21.0.0/16"]')
+    settings = _make_settings(
+        RATE_LIMIT_LOGIN_MAX=1,
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.21.0.0/16"],
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    # Simulate TestClient peer as trusted Nginx (172.21.0.4) receiving traffic from Caddy (172.21.0.5)
+    with TestClient(app, client=("172.21.0.4", 50000), raise_server_exceptions=False) as client:
+        headers_a = {
+            "X-Real-IP": "172.21.0.5",
+            "X-Forwarded-For": "1.2.3.4, 203.0.113.50, 172.21.0.5",
+        }
+        headers_b = {
+            "X-Real-IP": "172.21.0.5",
+            "X-Forwarded-For": "198.51.100.77, 172.21.0.5",
+        }
+
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody@powerpulse.local", "password": "Wrong123"},
+                headers=headers_a,
+            ).status_code
+            == 401
+        )
+        # Client A is now rate-limited
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody@powerpulse.local", "password": "Wrong123"},
+                headers=headers_a,
+            ).status_code
+            == 429
+        )
+        # Client B behind the exact same two-hop proxy is unaffected
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody@powerpulse.local", "password": "Wrong123"},
+                headers=headers_b,
+            ).status_code
+            == 401
+        )
+
+
+def test_trusted_proxy_cidrs_rejects_wildcard_and_invalid_entries() -> None:
+    with pytest.raises(ValueError, match="Wildcard CIDR"):
+        _make_settings(TRUSTED_PROXY_CIDRS=["0.0.0.0/0"])
+
+    with pytest.raises(ValueError, match="Wildcard CIDR"):
+        _make_settings(TRUSTED_PROXY_CIDRS=["::/0"])
+
+    with pytest.raises(ValueError):
+        _make_settings(TRUSTED_PROXY_CIDRS=["not-a-cidr"])
+
 
 def test_csrf_origin_validation_on_cookie_endpoints(seeded_engine) -> None:
     settings = _make_settings(RATE_LIMIT_ENABLED=False)
@@ -218,19 +309,75 @@ def test_csrf_origin_validation_on_cookie_endpoints(seeded_engine) -> None:
         )
 
 
-def test_production_requires_https_and_secure_cookies() -> None:
+def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TRUSTED_PROXY_CIDRS", raising=False)
     with pytest.raises(ValueError, match="COOKIE_SECURE"):
-        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=False, HTTPS_ENABLED=True)
+        _make_settings(
+            ENVIRONMENT="production",
+            COOKIE_SECURE=False,
+            HTTPS_ENABLED=True,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+        )
 
     with pytest.raises(ValueError, match="HTTPS_ENABLED"):
-        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=False)
+        _make_settings(
+            ENVIRONMENT="production",
+            COOKIE_SECURE=True,
+            HTTPS_ENABLED=False,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+        )
 
     with pytest.raises(ValueError, match="COOKIE_SECURE"):
         _make_settings(ENVIRONMENT="development", COOKIE_SAMESITE="none", COOKIE_SECURE=False)
 
-    valid_prod = _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True)
+    with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
+        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True)
+
+    # Empty string injected by Compose `${TRUSTED_PROXY_CIDRS:-}` when omitted must fail in production
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
+    with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
+        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True)
+
+    # Empty string in development falls back cleanly to loopback-only default
+    dev_empty_env = _make_settings(ENVIRONMENT="development")
+    assert dev_empty_env.TRUSTED_PROXY_CIDRS == ["127.0.0.1/32", "::1/128"]
+    monkeypatch.delenv("TRUSTED_PROXY_CIDRS", raising=False)
+
+    with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
+        _make_settings(
+            ENVIRONMENT="production",
+            COOKIE_SECURE=True,
+            HTTPS_ENABLED=True,
+            TRUSTED_PROXY_CIDRS=[],
+        )
+
+    for bad_prod_cidrs in (["0.0.0.0/0"], ["::/0"], ["not-a-cidr"]):
+        with pytest.raises(ValueError):
+            _make_settings(
+                ENVIRONMENT="production",
+                COOKIE_SECURE=True,
+                HTTPS_ENABLED=True,
+                TRUSTED_PROXY_CIDRS=bad_prod_cidrs,
+            )
+
+    with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
+        _make_settings(ENVIRONMENT="development", TRUSTED_PROXY_CIDRS=[])
+
+    dev_valid = _make_settings(
+        ENVIRONMENT="development",
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.21.0.0/16"],
+    )
+    assert dev_valid.TRUSTED_PROXY_CIDRS == ["127.0.0.1/32", "172.21.0.0/16"]
+
+    valid_prod = _make_settings(
+        ENVIRONMENT="production",
+        COOKIE_SECURE=True,
+        HTTPS_ENABLED=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128", "172.21.0.0/16"],
+    )
     assert valid_prod.COOKIE_SECURE is True
     assert valid_prod.HTTPS_ENABLED is True
+    assert "172.21.0.0/16" in valid_prod.TRUSTED_PROXY_CIDRS
 
 
 def test_security_headers_trusted_host_cors_and_prod_docs_toggle(seeded_engine) -> None:
@@ -268,6 +415,7 @@ def test_security_headers_trusted_host_cors_and_prod_docs_toggle(seeded_engine) 
         ENVIRONMENT="production",
         COOKIE_SECURE=True,
         HTTPS_ENABLED=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
         RATE_LIMIT_ENABLED=False,
     )
     prod_app = create_app(settings=prod_settings, db_engine=seeded_engine)
@@ -276,7 +424,8 @@ def test_security_headers_trusted_host_cors_and_prod_docs_toggle(seeded_engine) 
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404
         r_hsts = prod_client.get("/health/live")
-        assert r_hsts.headers["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
+        assert r_hsts.headers.get_list("Strict-Transport-Security") == ["max-age=31536000"]
+        assert "includeSubDomains" not in r_hsts.headers["Strict-Transport-Security"]
         # Production requires Origin/Referer on cookie endpoints
         assert prod_client.post("/api/v1/auth/logout").status_code == 403
 
@@ -294,6 +443,77 @@ def test_log_sanitization_redacts_sensitive_fields() -> None:
     assert clean["cookie"] == "[REDACTED]"
     assert clean["nested"]["password"] == "[REDACTED]"
     assert clean["nested"]["user"] == "alice"
+
+
+def test_production_https_auth_cookies_rotation_replay_and_csrf(seeded_engine) -> None:
+    """Verify full auth, Secure/HttpOnly cookie rotation, replay detection, and HTTPS CSRF in production mode."""
+    prod_settings = _make_settings(
+        ENVIRONMENT="production",
+        COOKIE_SECURE=True,
+        HTTPS_ENABLED=True,
+        COOKIE_SAMESITE="lax",
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.21.0.0/16"],
+        ALLOWED_HOSTS=["powerpulse.example"],
+        CORS_ORIGINS=["https://powerpulse.example"],
+        CSRF_TRUSTED_ORIGINS=["https://powerpulse.example"],
+        RATE_LIMIT_ENABLED=False,
+    )
+    app = create_app(settings=prod_settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    email = f"https_prod_{uuid.uuid4().hex[:8]}@powerpulse.local"
+    pw = "ProdHttpsPass123"
+    https_base = "https://powerpulse.example"
+
+    with TestClient(app, base_url=https_base, raise_server_exceptions=False) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "full_name": "HTTPS Prod User", "password": pw},
+        )
+        assert reg.status_code == 201
+        assert reg.headers.get("Cache-Control") == "no-store"
+        assert reg.headers.get_list("Strict-Transport-Security") == ["max-age=31536000"]
+
+        set_cookie = reg.headers.get("set-cookie", "")
+        assert "powerpulse_refresh_token=" in set_cookie
+        assert "HttpOnly" in set_cookie
+        assert "Secure" in set_cookie
+        assert "SameSite=lax" in set_cookie
+        assert "Path=/api/v1/auth" in set_cookie
+
+        refresh_1 = client.cookies.get("powerpulse_refresh_token")
+        assert refresh_1
+
+        # Production rejects refresh without Origin/Referer and rejects plain HTTP Origin
+        assert client.post("/api/v1/auth/refresh").status_code == 403
+        assert (
+            client.post("/api/v1/auth/refresh", headers={"Origin": "http://powerpulse.example"}).status_code
+            == 403
+        )
+
+        # Valid HTTPS Origin rotates refresh cookie cleanly
+        rot = client.post("/api/v1/auth/refresh", headers={"Origin": https_base})
+        assert rot.status_code == 200
+        refresh_2 = client.cookies.get("powerpulse_refresh_token")
+        assert refresh_2 and refresh_2 != refresh_1
+        assert "Secure" in rot.headers.get("set-cookie", "")
+
+        # Replaying refresh_1 triggers token_reuse_detected and revokes family
+        client.cookies.clear()
+        client.cookies.set("powerpulse_refresh_token", refresh_1, domain="powerpulse.example", path="/api/v1/auth")
+        replay = client.post("/api/v1/auth/refresh", headers={"Origin": https_base})
+        assert replay.status_code == 401
+        assert replay.json()["error"]["code"] == "token_reuse_detected"
+
+        # Fresh login + HTTPS logout revokes session
+        client.cookies.clear()
+        login = client.post("/api/v1/auth/login", json={"email": email, "password": pw})
+        assert login.status_code == 200
+        assert "Secure" in login.headers.get("set-cookie", "")
+
+        logout = client.post("/api/v1/auth/logout", headers={"Origin": https_base})
+        assert logout.status_code == 200
+        assert logout.json()["status"] == "logged_out"
 
 
 def _yield_sess(engine):

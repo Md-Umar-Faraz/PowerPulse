@@ -129,7 +129,7 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
 
         if resolved_settings.HTTPS_ENABLED:
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
 
         logger.info(
             "http_request",
