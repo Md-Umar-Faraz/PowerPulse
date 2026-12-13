@@ -236,7 +236,7 @@ export function OverviewPage() {
               to="/consumption"
               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
             >
-              Explore history <ArrowRight className="h-3.5 w-3.5" />
+              Explore history <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           }
         >
@@ -268,14 +268,14 @@ export function OverviewPage() {
               to="/forecast"
               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
             >
-              {isAuthenticated ? 'Run forecast' : 'Sign in to forecast'} <ArrowRight className="h-3.5 w-3.5" />
+              {isAuthenticated ? 'Run forecast' : 'Sign in to forecast'} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           }
         >
           {!isAuthenticated ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
               <div className="rounded-full bg-slate-100 p-3 dark:bg-slate-800">
-                <Lock className="h-5 w-5 text-slate-500 dark:text-slate-400" />
+                <Lock className="h-5 w-5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
               </div>
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 Authentication required for 24h ML forecasting
@@ -349,7 +349,7 @@ export function OverviewPage() {
                 to="/history"
                 className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
               >
-                View all runs <ArrowRight className="h-3.5 w-3.5" />
+                View all runs <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             ) : undefined
           }
@@ -410,7 +410,7 @@ export function OverviewPage() {
               to="/models"
               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
             >
-              Metrics <ArrowRight className="h-3.5 w-3.5" />
+              Metrics <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           }
         >

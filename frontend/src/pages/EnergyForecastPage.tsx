@@ -179,12 +179,12 @@ export function EnergyForecastPage() {
               >
                 {generating ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     Generating 24h Forecast...
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4" />
+                    <Play className="h-4 w-4" aria-hidden="true" />
                     Generate Forecast
                   </>
                 )}
@@ -299,7 +299,7 @@ export function EnergyForecastPage() {
             subtitle={`Direct multi-horizon predictions (T+1h through T+24h) using ${forecast.model_name}`}
             action={
               <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                <Sparkles className="h-3.5 w-3.5" /> {forecast.horizon_count} Horizons Persisted
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> {forecast.horizon_count} Horizons Persisted
               </span>
             }
           >

@@ -27,7 +27,7 @@ export function ProtectedRoute({
     return (
       <Card>
         <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-          <ShieldAlert className="h-8 w-8 text-rose-500" />
+          <ShieldAlert className="h-8 w-8 text-rose-500" aria-hidden="true" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
             Administrator Access Required
           </h2>

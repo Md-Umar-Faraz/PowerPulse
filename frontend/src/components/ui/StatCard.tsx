@@ -37,7 +37,7 @@ export function StatCard({
           )}
         </div>
         <div className={`rounded-lg p-2.5 ${ACCENT_CLASSES[accent]}`}>
-          <Icon className="h-5 w-5" />
+          <Icon className="h-5 w-5" aria-hidden="true" />
         </div>
       </div>
     </div>
