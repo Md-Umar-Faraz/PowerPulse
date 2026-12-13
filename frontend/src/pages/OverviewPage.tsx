@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Activity, ArrowRight, Cpu, Gauge, Info, Lock, Zap } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
@@ -27,53 +27,101 @@ export function OverviewPage() {
   const [modelsInfo, setModelsInfo] = useState<ModelsInfoResponse | null>(null)
   const [recentRuns, setRecentRuns] = useState<ForecastRunSummary[]>([])
   const [latestForecast, setLatestForecast] = useState<ForecastRunResponse | null>(null)
+  const [forecastLoading, setForecastLoading] = useState(false)
+  const [forecastError, setForecastError] = useState<NormalizedApiError | null>(null)
 
-  const loadOverview = useCallback(async () => {
-    if (authLoading) return
-    setLoading(true)
-    setError(null)
+  const publicSeqRef = useRef(0)
+  const forecastSeqRef = useRef(0)
+
+  const loadAuthenticatedForecasts = useCallback(async () => {
+    const seq = ++forecastSeqRef.current
+    setForecastLoading(true)
+    setForecastError(null)
+    let historyLoaded = false
     try {
-      const [latest, models] = await Promise.all([
-        powerpulseApi.getConsumptionLatest(),
-        powerpulseApi.getModelsInfo(),
-      ])
+      const runsResp = await powerpulseApi.getForecastHistory({ limit: 5, offset: 0 })
+      if (seq !== forecastSeqRef.current) return
+      historyLoaded = true
+      setRecentRuns(runsResp.items)
 
-      const windowStart = addHoursNaive(latest.timestamp, -167)
-      const historyResp = await powerpulseApi.getConsumptionHistory({
-        start: windowStart,
-        end: latest.timestamp,
-        include_invalid: false,
-        limit: 168,
-        offset: 0,
-      })
-
-      setLatestObs(latest)
-      setWindowRecords(historyResp.items)
-      setModelsInfo(models)
-
-      if (isAuthenticated) {
-        const runsResp = await powerpulseApi.getForecastHistory({ limit: 5, offset: 0 })
-        setRecentRuns(runsResp.items)
-        if (runsResp.items.length > 0) {
-          const detail = await powerpulseApi.getForecastRun(runsResp.items[0].run_id)
-          setLatestForecast(detail)
-        } else {
-          setLatestForecast(null)
-        }
+      if (runsResp.items.length > 0) {
+        const detail = await powerpulseApi.getForecastRun(runsResp.items[0].run_id)
+        if (seq !== forecastSeqRef.current) return
+        setLatestForecast(detail)
       } else {
-        setRecentRuns([])
         setLatestForecast(null)
       }
     } catch (err) {
-      setError(
+      if (seq !== forecastSeqRef.current) return
+      if (!historyLoaded) {
+        setRecentRuns([])
+      }
+      setLatestForecast(null)
+      setForecastError(
         err instanceof NormalizedApiError
           ? err
-          : new NormalizedApiError('Failed to load overview.', 'unexpected_error')
+          : new NormalizedApiError('Failed to load forecast data.', 'unexpected_error')
       )
     } finally {
+      if (seq === forecastSeqRef.current) {
+        setForecastLoading(false)
+      }
+    }
+  }, [])
+
+  const loadOverview = useCallback(async () => {
+    if (authLoading) return
+    const publicSeq = ++publicSeqRef.current
+    setLoading(true)
+    setError(null)
+
+    const runPublicLoad = async () => {
+      try {
+        const [latest, models] = await Promise.all([
+          powerpulseApi.getConsumptionLatest(),
+          powerpulseApi.getModelsInfo(),
+        ])
+
+        const windowStart = addHoursNaive(latest.timestamp, -167)
+        const historyResp = await powerpulseApi.getConsumptionHistory({
+          start: windowStart,
+          end: latest.timestamp,
+          include_invalid: false,
+          limit: 168,
+          offset: 0,
+        })
+
+        if (publicSeq !== publicSeqRef.current) return
+        setLatestObs(latest)
+        setWindowRecords(historyResp.items)
+        setModelsInfo(models)
+      } catch (err) {
+        if (publicSeq !== publicSeqRef.current) return
+        setError(
+          err instanceof NormalizedApiError
+            ? err
+            : new NormalizedApiError('Failed to load overview.', 'unexpected_error')
+        )
+      }
+    }
+
+    let authPromise: Promise<void>
+    if (isAuthenticated) {
+      authPromise = loadAuthenticatedForecasts()
+    } else {
+      forecastSeqRef.current += 1
+      setForecastLoading(false)
+      setForecastError(null)
+      setRecentRuns([])
+      setLatestForecast(null)
+      authPromise = Promise.resolve()
+    }
+
+    await Promise.all([runPublicLoad(), authPromise])
+    if (publicSeq === publicSeqRef.current) {
       setLoading(false)
     }
-  }, [authLoading, isAuthenticated])
+  }, [authLoading, isAuthenticated, loadAuthenticatedForecasts])
 
   useEffect(() => {
     void loadOverview()
@@ -160,9 +208,11 @@ export function OverviewPage() {
           value={modelsInfo?.selected_model ?? '—'}
           helper={
             isAuthenticated
-              ? latestForecast
-                ? `Latest run: ${latestForecast.horizon_count} horizons`
-                : 'No forecast runs yet'
+              ? forecastError
+                ? 'Forecast summary unavailable'
+                : latestForecast
+                  ? `Latest run: ${latestForecast.horizon_count} horizons`
+                  : 'No forecast runs yet'
               : 'Sign in for forecasting'
           }
           icon={Cpu}
@@ -248,6 +298,15 @@ export function OverviewPage() {
                 </Link>
               </div>
             </div>
+          ) : forecastLoading ? (
+            <LoadingState message="Loading latest 24-hour forecast..." />
+          ) : forecastError ? (
+            <ErrorBanner
+              title="Forecast Data Unavailable"
+              message={forecastError.message}
+              code={forecastError.code}
+              onRetry={loadAuthenticatedForecasts}
+            />
           ) : latestForecast && latestForecast.points.length > 0 ? (
             <div className="space-y-4">
               <EnergyChart
@@ -337,6 +396,8 @@ export function OverviewPage() {
                 </tbody>
               </table>
             </div>
+          ) : forecastError && recentRuns.length === 0 ? (
+            <EmptyState message="Recent forecast runs are currently unavailable." />
           ) : (
             <EmptyState message="No forecast runs found." />
           )}

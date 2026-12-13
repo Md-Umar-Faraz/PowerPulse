@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Play, Sparkles } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
@@ -31,6 +31,7 @@ export function EnergyForecastPage() {
   const [validationError, setValidationError] = useState<string | null>(null)
   const [error, setError] = useState<NormalizedApiError | null>(null)
   const [forecast, setForecast] = useState<ForecastRunResponse | null>(null)
+  const submittingRef = useRef(false)
 
   const loadInitialData = useCallback(async () => {
     setInitError(null)
@@ -64,6 +65,8 @@ export function EnergyForecastPage() {
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (generating || submittingRef.current) return
+
     setValidationError(null)
     setError(null)
 
@@ -77,6 +80,7 @@ export function EnergyForecastPage() {
       return
     }
 
+    submittingRef.current = true
     setGenerating(true)
     try {
       const normalizedOrigin = `${trimmedOrigin}:00`.slice(0, 19)
@@ -92,6 +96,7 @@ export function EnergyForecastPage() {
           : new NormalizedApiError('Forecast generation failed.', 'unexpected_error')
       )
     } finally {
+      submittingRef.current = false
       setGenerating(false)
     }
   }
@@ -135,13 +140,14 @@ export function EnergyForecastPage() {
                 id="forecast-origin-input"
                 type="datetime-local"
                 value={origin}
+                disabled={generating}
                 aria-invalid={Boolean(validationError) || undefined}
                 aria-describedby={validationError ? 'forecast-origin-error' : undefined}
                 onChange={(e) => {
                   setOrigin(e.target.value)
                   if (validationError) setValidationError(null)
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
 
@@ -155,8 +161,9 @@ export function EnergyForecastPage() {
               <select
                 id="forecast-model-select"
                 value={model}
+                disabled={generating}
                 onChange={(e) => setModel(e.target.value as ForecastModelOption)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               >
                 <option value="auto">Auto (Selected: {selectedDefault})</option>
                 <option value="GradientBoosting">GradientBoosting (24 horizons)</option>
@@ -193,8 +200,13 @@ export function EnergyForecastPage() {
               <button
                 key={preset.value}
                 type="button"
-                onClick={() => setOrigin(preset.value)}
-                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                disabled={generating}
+                onClick={() => {
+                  if (generating) return
+                  setOrigin(preset.value)
+                  if (validationError) setValidationError(null)
+                }}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 {preset.label}
               </button>

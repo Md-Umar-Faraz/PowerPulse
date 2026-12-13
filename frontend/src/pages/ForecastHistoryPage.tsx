@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
@@ -14,6 +14,7 @@ import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
 export function ForecastHistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const initialRunId = searchParams.get('run')
+  const urlRunId = searchParams.get('run')
 
   const [modelFilter, setModelFilter] = useState<string>('')
   const [offset, setOffset] = useState(0)
@@ -30,7 +31,27 @@ export function ForecastHistoryPage() {
   const [selectedRun, setSelectedRun] = useState<ForecastRunResponse | null>(null)
   const [detailRetryCount, setDetailRetryCount] = useState(0)
 
+  const selectedRunIdRef = useRef<string | null>(initialRunId)
+  const searchParamsRef = useRef(searchParams)
+  searchParamsRef.current = searchParams
+  const setSearchParamsRef = useRef(setSearchParams)
+  setSearchParamsRef.current = setSearchParams
+  const hasDeepLinkRef = useRef<boolean>(Boolean(initialRunId))
+  const listModeRef = useRef<'initial' | 'filter' | 'page'>('initial')
+  const listRequestSeqRef = useRef(0)
+  const detailRequestSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (urlRunId && urlRunId !== selectedRunIdRef.current) {
+      hasDeepLinkRef.current = true
+      selectedRunIdRef.current = urlRunId
+      setSelectedRunId(urlRunId)
+    }
+  }, [urlRunId])
+
   const loadRuns = useCallback(async (qModel: string, qOffset: number) => {
+    const seq = ++listRequestSeqRef.current
+    const mode = listModeRef.current
     setLoadingList(true)
     setListError(null)
     try {
@@ -39,19 +60,53 @@ export function ForecastHistoryPage() {
         limit,
         offset: qOffset,
       })
+      if (seq !== listRequestSeqRef.current) return
+
       setRuns(resp.items)
       setTotal(resp.total)
-      if (resp.items.length > 0) {
-        setSelectedRunId((prev) => prev ?? resp.items[0].run_id)
+
+      const currentSelected = selectedRunIdRef.current
+      let nextSelected: string | null = currentSelected
+
+      if (mode === 'initial' && hasDeepLinkRef.current && currentSelected) {
+        nextSelected = currentSelected
+      } else if (resp.items.length === 0) {
+        nextSelected = null
+      } else if (!currentSelected || !resp.items.some((r) => r.run_id === currentSelected)) {
+        nextSelected = resp.items[0].run_id
+      }
+
+      selectedRunIdRef.current = nextSelected
+      setSelectedRunId(nextSelected)
+
+      if (nextSelected === null) {
+        setSelectedRun(null)
+        setDetailError(null)
+      }
+
+      if (
+        searchParamsRef.current.has('run') &&
+        nextSelected !== searchParamsRef.current.get('run')
+      ) {
+        const nextParams = new URLSearchParams(searchParamsRef.current)
+        if (nextSelected) {
+          nextParams.set('run', nextSelected)
+        } else {
+          nextParams.delete('run')
+        }
+        setSearchParamsRef.current(nextParams, { replace: true })
       }
     } catch (err) {
+      if (seq !== listRequestSeqRef.current) return
       setListError(
         err instanceof NormalizedApiError
           ? err
           : new NormalizedApiError('Failed to fetch forecast history.', 'unexpected_error')
       )
     } finally {
-      setLoadingList(false)
+      if (seq === listRequestSeqRef.current) {
+        setLoadingList(false)
+      }
     }
   }, [])
 
@@ -61,18 +116,26 @@ export function ForecastHistoryPage() {
 
   useEffect(() => {
     if (!selectedRunId) {
+      detailRequestSeqRef.current += 1
+      setLoadingDetail(false)
+      setDetailError(null)
       setSelectedRun(null)
       return
     }
     let active = true
+    const seq = ++detailRequestSeqRef.current
     async function fetchDetail() {
       setLoadingDetail(true)
       setDetailError(null)
+      setSelectedRun(null)
       try {
         const detail = await powerpulseApi.getForecastRun(selectedRunId!)
-        if (active) setSelectedRun(detail)
+        if (active && seq === detailRequestSeqRef.current) {
+          setSelectedRun(detail)
+        }
       } catch (err) {
-        if (active) {
+        if (active && seq === detailRequestSeqRef.current) {
+          setSelectedRun(null)
           setDetailError(
             err instanceof NormalizedApiError
               ? err
@@ -80,7 +143,9 @@ export function ForecastHistoryPage() {
           )
         }
       } finally {
-        if (active) setLoadingDetail(false)
+        if (active && seq === detailRequestSeqRef.current) {
+          setLoadingDetail(false)
+        }
       }
     }
     void fetchDetail()
@@ -90,6 +155,8 @@ export function ForecastHistoryPage() {
   }, [selectedRunId, detailRetryCount])
 
   const handleSelectRun = (runId: string) => {
+    hasDeepLinkRef.current = false
+    selectedRunIdRef.current = runId
     setSelectedRunId(runId)
     setSearchParams({ run: runId })
   }
@@ -116,6 +183,8 @@ export function ForecastHistoryPage() {
               aria-label="Filter forecast runs by model"
               value={modelFilter}
               onChange={(e) => {
+                listModeRef.current = 'filter'
+                hasDeepLinkRef.current = false
                 setOffset(0)
                 setModelFilter(e.target.value)
               }}
@@ -179,7 +248,11 @@ export function ForecastHistoryPage() {
                     type="button"
                     aria-label="Previous page"
                     disabled={offset === 0}
-                    onClick={() => setOffset(Math.max(0, offset - limit))}
+                    onClick={() => {
+                      listModeRef.current = 'page'
+                      hasDeepLinkRef.current = false
+                      setOffset(Math.max(0, offset - limit))
+                    }}
                     className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     <ChevronLeft className="h-4 w-4" aria-hidden="true" />
@@ -188,7 +261,11 @@ export function ForecastHistoryPage() {
                     type="button"
                     aria-label="Next page"
                     disabled={offset + limit >= total}
-                    onClick={() => setOffset(offset + limit)}
+                    onClick={() => {
+                      listModeRef.current = 'page'
+                      hasDeepLinkRef.current = false
+                      setOffset(offset + limit)
+                    }}
                     className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     <ChevronRight className="h-4 w-4" aria-hidden="true" />
