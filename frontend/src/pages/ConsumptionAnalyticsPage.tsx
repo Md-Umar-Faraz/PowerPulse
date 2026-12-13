@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Filter } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, Filter } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ConsumptionRecord } from '../types/api'
@@ -9,6 +9,7 @@ import {
   formatNaiveTimestamp,
   isValidNaiveDateTimeInput,
 } from '../utils/format'
+import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
@@ -28,6 +29,11 @@ export function ConsumptionAnalyticsPage() {
   const [records, setRecords] = useState<ConsumptionRecord[]>([])
   const [total, setTotal] = useState(0)
   const [latestTs, setLatestTs] = useState<string | null>(null)
+  const [appliedQuery, setAppliedQuery] = useState<{
+    start: string
+    end: string
+    offset: number
+  }>({ start: '', end: '', offset: 0 })
 
   const validateDateRange = (qStart: string, qEnd: string): string | null => {
     const trimmedStart = qStart.trim()
@@ -59,6 +65,7 @@ export function ConsumptionAnalyticsPage() {
         const sorted = [...resp.items].sort((a, b) => a.timestamp.localeCompare(b.timestamp))
         setRecords(sorted)
         setTotal(resp.total)
+        setAppliedQuery({ start: qStart, end: qEnd, offset: qOffset })
       } catch (err) {
         setError(
           err instanceof NormalizedApiError
@@ -146,6 +153,22 @@ export function ConsumptionAnalyticsPage() {
       })),
     [records]
   )
+
+  const handleExportCsv = () => {
+    if (loading || records.length === 0) return
+    const startSlug = (appliedQuery.start || 'start').replace(/[:T]/g, '-')
+    const endSlug = (appliedQuery.end || 'end').replace(/[:T]/g, '-')
+    const filename = `powerpulse-consumption-${startSlug}_to_${endSlug}-offset-${appliedQuery.offset}.csv`
+    exportToCsv(filename, records, [
+      { header: 'timestamp', accessor: (r) => r.timestamp },
+      { header: 'energy_kwh', accessor: (r) => r.energy_kwh },
+      { header: 'valid_minutes', accessor: (r) => r.valid_minutes },
+      { header: 'expected_minutes', accessor: (r) => r.expected_minutes },
+      { header: 'coverage_pct', accessor: (r) => r.coverage_pct },
+      { header: 'is_valid', accessor: (r) => r.is_valid },
+      { header: 'data_split', accessor: (r) => r.data_split },
+    ])
+  }
 
   return (
     <div className="space-y-6">
@@ -285,7 +308,16 @@ export function ConsumptionAnalyticsPage() {
           <Card
             title="Hourly Observations"
             action={
-              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={loading || records.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export CSV
+                </button>
                 <span>
                   {total === 0 ? 0 : offset + 1}–{Math.min(offset + records.length, total)} of{' '}
                   {total.toLocaleString()}

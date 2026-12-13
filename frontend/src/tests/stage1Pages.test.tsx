@@ -121,8 +121,7 @@ describe('Stage 1: ForecastHistoryPage, EnergyForecastPage, ConsumptionAnalytics
     })
 
     // Pagination Next button triggers offset=10
-    const buttons = screen.getAllByRole('button')
-    const nextBtn = buttons[buttons.length - 1]
+    const nextBtn = screen.getByRole('button', { name: 'Next page' })
     await user.click(nextBtn)
     await waitFor(() => {
       expect(historySpy).toHaveBeenCalledWith({ model: 'RandomForest', limit: 10, offset: 10 })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Play, Sparkles } from 'lucide-react'
+import { Download, Loader2, Play, Sparkles } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ForecastModelOption, ForecastRunResponse } from '../types/api'
@@ -9,6 +9,7 @@ import {
   formatUtcTimestamp,
   isValidNaiveDateTimeInput,
 } from '../utils/format'
+import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback'
@@ -120,6 +121,17 @@ export function EnergyForecastPage() {
       })),
     [forecast]
   )
+
+  const handleExportCsv = () => {
+    if (generating || !forecast || forecast.points.length === 0) return
+    const originSlug = forecast.forecast_origin.slice(0, 16).replace(/[:T]/g, '-')
+    const filename = `powerpulse-forecast-${forecast.model_name.toLowerCase()}-${originSlug}-${forecast.run_id.slice(0, 8)}.csv`
+    exportToCsv(filename, forecast.points, [
+      { header: 'horizon', accessor: (pt) => pt.horizon },
+      { header: 'target_hour', accessor: (pt) => pt.target_hour },
+      { header: 'predicted_energy_kwh', accessor: (pt) => pt.predicted_energy_kwh },
+    ])
+  }
 
   return (
     <div className="space-y-6">
@@ -311,7 +323,20 @@ export function EnergyForecastPage() {
             />
           </Card>
 
-          <Card title="Hourly Forecast Breakdown (All 24 Horizons)">
+          <Card
+            title="Hourly Forecast Breakdown (All 24 Horizons)"
+            action={
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={generating || !forecast || forecast.points.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Export CSV
+              </button>
+            }
+          >
             <ForecastPointsTable points={forecast.points} valueHeader="Predicted Consumption (kWh)" />
           </Card>
         </>

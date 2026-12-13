@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
-import type { UserResponse, UserRole } from '../types/api'
+import type { ReadyHealthResponse, UserResponse, UserRole } from '../types/api'
 import { formatUtcTimestamp } from '../utils/format'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
@@ -22,8 +22,14 @@ export function AdminUsersPage() {
   const [updatingId, setUpdatingId] = useState<string | null>(null)
   const [pendingDeactivateId, setPendingDeactivateId] = useState<string | null>(null)
 
+  const [health, setHealth] = useState<ReadyHealthResponse | null>(null)
+  const [healthLoading, setHealthLoading] = useState(true)
+  const [healthError, setHealthError] = useState<NormalizedApiError | null>(null)
+
   const loadSeqRef = useRef(0)
   const updatingIdRef = useRef<string | null>(null)
+  const healthSeqRef = useRef(0)
+  const healthLoadingRef = useRef(false)
 
   const loadUsers = useCallback(async (qOffset: number) => {
     const seq = ++loadSeqRef.current
@@ -52,6 +58,36 @@ export function AdminUsersPage() {
   useEffect(() => {
     void loadUsers(offset)
   }, [loadUsers, offset])
+
+  const loadHealth = useCallback(async () => {
+    if (healthLoadingRef.current) return
+    healthLoadingRef.current = true
+    const seq = ++healthSeqRef.current
+    setHealthLoading(true)
+    setHealthError(null)
+    try {
+      const resp = await powerpulseApi.getHealthReady()
+      if (seq !== healthSeqRef.current) return
+      setHealth(resp)
+    } catch (err) {
+      if (seq !== healthSeqRef.current) return
+      setHealth(null)
+      setHealthError(
+        err instanceof NormalizedApiError
+          ? err
+          : new NormalizedApiError('Unable to check system readiness.', 'unexpected_error')
+      )
+    } finally {
+      if (seq === healthSeqRef.current) {
+        healthLoadingRef.current = false
+        setHealthLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadHealth()
+  }, [loadHealth])
 
   const handleToggleRole = async (u: UserResponse) => {
     if (u.id === currentUser?.id || updatingIdRef.current) return
@@ -101,8 +137,95 @@ export function AdminUsersPage() {
 
   if (loading) return <LoadingState message="Loading user accounts..." />
 
+  const isApiReady = health?.status === 'ready'
+  const dbConnected =
+    typeof health?.database_connected === 'boolean' ? health.database_connected : null
+  const gbLoadedCount =
+    typeof health?.gb_loaded_count === 'number' && Number.isFinite(health.gb_loaded_count)
+      ? health.gb_loaded_count
+      : null
+  const rfCachedCount =
+    typeof health?.rf_cached_count === 'number' && Number.isFinite(health.rf_cached_count)
+      ? health.rf_cached_count
+      : null
+  const rfCacheMaxSize =
+    typeof health?.rf_cache_max_size === 'number' && Number.isFinite(health.rf_cache_max_size)
+      ? health.rf_cache_max_size
+      : null
+
   return (
     <div className="space-y-6">
+      <Card
+        title="System Readiness"
+        subtitle="Backend database connectivity and ML model cache status"
+        action={
+          <button
+            type="button"
+            onClick={loadHealth}
+            disabled={healthLoading}
+            aria-label="Refresh system readiness"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            {healthLoading ? 'Refreshing...' : 'Refresh'}
+          </button>
+        }
+      >
+        {healthLoading && !health ? (
+          <LoadingState message="Checking system readiness..." />
+        ) : healthError ? (
+          <ErrorBanner
+            title="System Readiness Unavailable"
+            message={healthError.message}
+            code={healthError.code}
+          />
+        ) : health ? (
+          <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              <span className="text-slate-500 dark:text-slate-400">API Readiness</span>
+              <div className="mt-1.5">
+                <Badge variant={isApiReady ? 'emerald' : 'rose'}>
+                  {isApiReady ? 'Ready' : 'Unavailable'}
+                </Badge>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              <span className="text-slate-500 dark:text-slate-400">PostgreSQL</span>
+              <div className="mt-1.5">
+                <Badge
+                  variant={
+                    dbConnected === true ? 'emerald' : dbConnected === false ? 'rose' : 'slate'
+                  }
+                >
+                  {dbConnected === true
+                    ? 'Connected'
+                    : dbConnected === false
+                      ? 'Unavailable'
+                      : 'Unknown'}
+                </Badge>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              <span className="text-slate-500 dark:text-slate-400">GradientBoosting Cache</span>
+              <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                {gbLoadedCount !== null ? `${gbLoadedCount} loaded` : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              <span className="text-slate-500 dark:text-slate-400">RandomForest Cache</span>
+              <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                {rfCachedCount !== null || rfCacheMaxSize !== null
+                  ? `${rfCachedCount ?? '—'} / ${rfCacheMaxSize ?? '—'} cached`
+                  : '—'}
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </Card>
+
       {loadError && (
         <ErrorBanner
           title="Failed to Load Users"

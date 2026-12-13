@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ForecastRunResponse, ForecastRunSummary } from '../types/api'
 import { formatNaiveTimestamp, formatUtcTimestamp } from '../utils/format'
+import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
@@ -171,6 +172,17 @@ export function ForecastHistoryPage() {
     [selectedRun]
   )
 
+  const handleExportCsv = () => {
+    if (loadingDetail || !selectedRun || selectedRun.points.length === 0) return
+    const originSlug = selectedRun.forecast_origin.slice(0, 16).replace(/[:T]/g, '-')
+    const filename = `powerpulse-forecast-${selectedRun.model_name.toLowerCase()}-${originSlug}-${selectedRun.run_id.slice(0, 8)}.csv`
+    exportToCsv(filename, selectedRun.points, [
+      { header: 'horizon', accessor: (pt) => pt.horizon },
+      { header: 'target_hour', accessor: (pt) => pt.target_hour },
+      { header: 'predicted_energy_kwh', accessor: (pt) => pt.predicted_energy_kwh },
+    ])
+  }
+
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left: Run List */}
@@ -334,7 +346,20 @@ export function ForecastHistoryPage() {
               />
             </Card>
 
-            <Card title="24 Hourly Predictions">
+            <Card
+              title="24 Hourly Predictions"
+              action={
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={loadingDetail || !selectedRun || selectedRun.points.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export CSV
+                </button>
+              }
+            >
               <ForecastPointsTable points={selectedRun.points} valueHeader="Predicted (kWh)" compact />
             </Card>
           </>
