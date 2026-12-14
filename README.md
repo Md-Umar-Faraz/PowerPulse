@@ -61,6 +61,22 @@ ls -1 ml/models/*_meta.json | wc -l  # Expected: 48
 (Get-ChildItem ml/models -Filter *_meta.json).Count   # Expected: 48
 ```
 
+#### Reproducible Model Archive & Docker Build-Time Provisioning
+- **Current Status:** Model packaging (`ml/package_models.py`) is implemented locally only. The archive has **not yet been published** as a GitHub Release or external artifact, **no Render services or database have been provisioned**, and **Render deployment is not yet ready or performed**.
+- To package all 96 artifacts (`48` `.joblib` + `48` `*_meta.json`) into a reproducible archive (`dist/ml-models-v1.tar.gz`) with SHA-256 and manifest:
+  ```bash
+  python ml/package_models.py
+  ```
+- **Local Docker Compose (`Path A`):** Leave `MODEL_ARCHIVE_URL` and `MODEL_ARCHIVE_SHA256` unset; `backend/Dockerfile` keeps `/app/ml/models` as a mountpoint for `./ml/models:/app/ml/models:ro` without requiring internet access.
+- **Remote Cloud / Render Build (`Path B`):** Pass both `--build-arg MODEL_ARCHIVE_URL=<https-url>` and `--build-arg MODEL_ARCHIVE_SHA256=<64-hex-sha256>`. `backend/Dockerfile` enforces HTTPS by default, verifies SHA-256 and a `512 MiB` max download size before extraction, extracts all 96 files into `/app/ml/models`, and fails the build if any artifact is missing or mismatched.
+- **Security Warning:** **Never** pass pre-signed URLs, access tokens, or credentials through Docker build arguments (`MODEL_ARCHIVE_URL`), because Docker image history may expose the expanded `RUN` command. (For local test-server verification only, `ALLOW_INSECURE_HTTP=true` restricts `http://` to loopback/local test hosts and is never for production.)
+
+#### Backend Memory & Render Sizing Recommendations
+`RF_CACHE_MAX_SIZE` remains configurable (default `3`, single Uvicorn worker `--workers 1`):
+- **512 MB:** Not recommended for the complete `GradientBoosting` + `RandomForest` workload (24-horizon `RandomForest` inference with `RF_CACHE_MAX_SIZE=3` reaches ~383 MiB RSS in isolation before Uvicorn/DB/request overhead).
+- **1 GB:** Cautious minimum candidate for `GradientBoosting`-focused deployment, pending validation.
+- **2 GB:** Preferred candidate for `GradientBoosting` and `RandomForest` together.
+
 ---
 
 ## 3. Environment Setup

@@ -1,5 +1,6 @@
-# Exclude large data/model artifacts from image build context (mounted read-only at runtime)
+# Exclude large data/model/archive artifacts from image build context (mounted read-only at runtime)
 data/
+dist/
 ml/models/
 household_power_consumption/
 forecasts/

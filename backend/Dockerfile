@@ -19,7 +19,23 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 # Copy backend source code
 COPY backend /app/backend
 
-RUN chown -R appuser:appuser /app
+# Path A (local dev): leave /app/ml/models as mountpoint for docker-compose volume.
+# Path B (remote Render build): fetch & SHA-256 verify versioned archive at build time.
+ARG MODEL_ARCHIVE_URL=""
+ARG MODEL_ARCHIVE_SHA256=""
+ARG ALLOW_INSECURE_HTTP="false"
+
+RUN mkdir -p /app/ml/models \
+    && if [ -n "$MODEL_ARCHIVE_URL" ] || [ -n "$MODEL_ARCHIVE_SHA256" ]; then \
+         INSECURE_FLAG=""; \
+         if [ "$ALLOW_INSECURE_HTTP" = "true" ]; then INSECURE_FLAG="--allow-insecure-http"; fi; \
+         python /app/backend/scripts/fetch_models.py \
+           --url "$MODEL_ARCHIVE_URL" \
+           --sha256 "$MODEL_ARCHIVE_SHA256" \
+           --dest /app/ml/models \
+           $INSECURE_FLAG; \
+       fi \
+    && chown -R appuser:appuser /app
 
 USER appuser
 
