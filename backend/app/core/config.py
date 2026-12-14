@@ -5,6 +5,7 @@ import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,7 @@ class Settings(BaseSettings):
         env_file=(".env", str(PROJECT_ROOT / "config" / ".env")),
         env_file_encoding="utf-8",
         env_ignore_empty=True,
+        hide_input_in_errors=True,
         extra="ignore",
     )
 
@@ -77,6 +79,31 @@ class Settings(BaseSettings):
         "http://localhost:8080",
     ]
     LOG_LEVEL: str = "INFO"
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("DATABASE_URL must be a non-empty connection string.")
+
+        raw = value.strip()
+        if raw.startswith("sqlite:///") or raw.startswith("sqlite:///:memory:") or raw == "sqlite://":
+            return raw
+
+        parsed = urlsplit(raw)
+        if parsed.scheme in {"postgres", "postgresql"}:
+            normalized = "postgresql+psycopg://" + raw.split("://", 1)[1]
+        elif parsed.scheme == "postgresql+psycopg":
+            normalized = raw
+        else:
+            raise ValueError(
+                "DATABASE_URL must use 'postgres://', 'postgresql://', or 'postgresql+psycopg://' (or 'sqlite://' for tests)."
+            )
+
+        norm_parsed = urlsplit(normalized)
+        if not norm_parsed.hostname or not norm_parsed.path.strip("/"):
+            raise ValueError("DATABASE_URL must specify a valid PostgreSQL host and database name.")
+        return normalized
 
     @field_validator("TRUSTED_PROXY_CIDRS")
     @classmethod

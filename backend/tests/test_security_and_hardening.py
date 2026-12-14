@@ -1,7 +1,10 @@
 """Tests for Milestone 7 security hardening, rate limiting, proxy trust, CSRF, and observability."""
 
+import os
+import subprocess
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -514,6 +517,68 @@ def test_production_https_auth_cookies_rotation_replay_and_csrf(seeded_engine) -
         logout = client.post("/api/v1/auth/logout", headers={"Origin": https_base})
         assert logout.status_code == 200
         assert logout.json()["status"] == "logged_out"
+
+
+def test_database_url_normalization_preserves_queries_and_redacts_secrets() -> None:
+    # Render postgres:// and postgresql:// URLs normalize to postgresql+psycopg://
+    s1 = _make_settings(
+        DATABASE_URL="postgres://render_u:Secret123@dpg-abc.oregon-postgres.render.com/powerpulse?sslmode=require"
+    )
+    assert (
+        s1.DATABASE_URL
+        == "postgresql+psycopg://render_u:Secret123@dpg-abc.oregon-postgres.render.com/powerpulse?sslmode=require"
+    )
+
+    s2 = _make_settings(
+        DATABASE_URL="postgresql://render_u:Secret123@dpg-abc.oregon-postgres.render.com:5432/powerpulse?sslmode=require&connect_timeout=10"
+    )
+    assert (
+        s2.DATABASE_URL
+        == "postgresql+psycopg://render_u:Secret123@dpg-abc.oregon-postgres.render.com:5432/powerpulse?sslmode=require&connect_timeout=10"
+    )
+
+    # Existing psycopg and test sqlite URLs remain intact
+    local_pg = "postgresql+psycopg://powerpulse:powerpulse@db:5432/powerpulse"
+    assert _make_settings(DATABASE_URL=local_pg).DATABASE_URL == local_pg
+    assert _make_settings(DATABASE_URL="sqlite:///./local_test.db").DATABASE_URL == "sqlite:///./local_test.db"
+
+    # Invalid connection strings are rejected without leaking embedded credentials
+    for bad_url in [
+        "",
+        "not-a-valid-url",
+        "mysql://user:TopSecretPass99@host:3306/powerpulse",
+        "postgres:///only_db_no_host",
+        "postgresql://user:TopSecretPass99@host:5432/",
+    ]:
+        with pytest.raises(ValueError) as exc_info:
+            _make_settings(DATABASE_URL=bad_url)
+        assert "TopSecretPass99" not in str(exc_info.value)
+
+
+def test_backend_dockerfile_supports_dynamic_render_port_and_default_8000() -> None:
+    dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
+    content = dockerfile_path.read_text(encoding="utf-8")
+
+    assert "--port ${PORT:-8000}" in content
+    assert "--host 0.0.0.0" in content
+    assert "--workers 1" in content
+    assert "os.getenv('PORT', '8000')" in content
+
+    # Verify shell expansion matches default 8000 and Render dynamic PORT
+    env_without_port = {k: v for k, v in os.environ.items() if k != "PORT"}
+    default_out = subprocess.check_output(
+        ["sh", "-c", "printf '%s' ${PORT:-8000}"],
+        env=env_without_port,
+        text=True,
+    )
+    assert default_out == "8000"
+
+    render_out = subprocess.check_output(
+        ["sh", "-c", "printf '%s' ${PORT:-8000}"],
+        env={**env_without_port, "PORT": "10000"},
+        text=True,
+    )
+    assert render_out == "10000"
 
 
 def _yield_sess(engine):
