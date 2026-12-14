@@ -114,13 +114,26 @@ export function ModelPerformancePage() {
 
               {familyInfo && (
                 <div className="mt-4 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">
-                    {familyInfo.sample_horizon_metadata.model_type}
-                  </span>{' '}
-                  · {familyInfo.supported_horizons.length} horizons · Hyperparameters:{' '}
-                  <span className="font-mono break-all">
-                    {JSON.stringify(familyInfo.sample_horizon_metadata.hyperparameters)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <span>
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {familyInfo.sample_horizon_metadata.model_type}
+                      </span>{' '}
+                      · {familyInfo.supported_horizons.length} horizons · Hyperparameters:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(familyInfo.sample_horizon_metadata.hyperparameters).map(
+                        ([key, val]) => (
+                          <span
+                            key={key}
+                            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          >
+                            {key}={String(val)}
+                          </span>
+                        )
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </Card>

@@ -29,7 +29,7 @@ export function StatCard({
           <p className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {label}
           </p>
-          <p className="mt-2 break-words text-xl font-semibold tracking-tight text-slate-900 dark:text-white xl:text-2xl">
+          <p className="mt-2 text-lg font-semibold tracking-tight text-slate-900 dark:text-white sm:text-xl">
             {value}
           </p>
           {helper && (

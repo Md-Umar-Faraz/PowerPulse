@@ -79,6 +79,7 @@ const FOCUSABLE_SELECTOR =
 
 export function DashboardLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
   const { theme, toggleTheme } = useTheme()
   const { user, isAuthenticated, isAdmin, logout } = useAuth()
   const location = useLocation()
@@ -94,14 +95,27 @@ export function DashboardLayout() {
 
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin)
 
-  const activeItem =
-    visibleNavItems.find((item) =>
-      item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to)
-    ) ?? visibleNavItems[0]
+  const matchedNavItem = NAV_ITEMS.find((item) =>
+    item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to)
+  )
+  const isRestrictedAdminRoute = Boolean(matchedNavItem?.adminOnly && !isAdmin)
+
+  const activeItem = isRestrictedAdminRoute
+    ? {
+        title: 'Administrator Access Required',
+        documentTitle: 'Access Restricted',
+      }
+    : (matchedNavItem ?? visibleNavItems[0])
 
   useEffect(() => {
     document.title = `PowerPulse — ${activeItem.documentTitle}`
   }, [activeItem.documentTitle])
+
+  useEffect(() => {
+    if (loggingOut && !isAuthenticated && location.pathname === '/') {
+      setLoggingOut(false)
+    }
+  }, [loggingOut, isAuthenticated, location.pathname])
 
   const closeDrawer = useCallback((focusTarget: 'menu' | 'main' = 'menu') => {
     closeFocusTargetRef.current = focusTarget
@@ -177,8 +191,15 @@ export function DashboardLayout() {
   }, [mobileOpen, closeDrawer])
 
   const handleLogout = async () => {
-    await logout()
-    navigate('/')
+    if (loggingOut) return
+    setLoggingOut(true)
+    try {
+      await logout()
+    } catch {
+      // AuthContext finally clears local session state even if network logout fails
+    } finally {
+      navigate('/', { replace: true })
+    }
   }
 
   const renderSidebarContent = (inMobileDrawer: boolean) => (
@@ -281,8 +302,9 @@ export function DashboardLayout() {
                   <button
                     type="button"
                     onClick={handleLogout}
+                    disabled={loggingOut}
                     aria-label="Sign out"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="hidden sm:inline">Sign Out</span>
@@ -332,7 +354,7 @@ export function DashboardLayout() {
               Historical UCI Dataset: <span className="font-mono font-medium">2006-12-16</span> to{' '}
               <span className="font-mono font-medium">2010-11-26</span> (archived observations)
             </div>
-            <Outlet />
+            <Outlet context={{ isLoggingOut: loggingOut }} />
           </main>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Navigate, useLocation } from 'react-router-dom'
+import { Navigate, useLocation, useOutletContext } from 'react-router-dom'
 import { ShieldAlert } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { LoadingState } from '../ui/Feedback'
@@ -14,12 +14,16 @@ export function ProtectedRoute({
 }) {
   const { isAuthenticated, isAdmin, isLoading } = useAuth()
   const location = useLocation()
+  const outletContext = useOutletContext<{ isLoggingOut?: boolean } | null>()
 
   if (isLoading) {
     return <LoadingState message="Verifying authentication session..." />
   }
 
   if (!isAuthenticated) {
+    if (outletContext?.isLoggingOut) {
+      return <LoadingState message="Signing out..." />
+    }
     return <Navigate to="/login" state={{ from: location }} replace />
   }
 
