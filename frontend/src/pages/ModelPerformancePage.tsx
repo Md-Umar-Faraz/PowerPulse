@@ -183,37 +183,37 @@ export function ModelPerformancePage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <tr>
-                <th scope="col" className="pb-2.5 font-medium">Model</th>
-                <th scope="col" className="pb-2.5 font-medium">Horizon</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Val MAE</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Test MAE</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Test RMSE</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Peak MAE</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Baseline MAE</th>
-                <th scope="col" className="pb-2.5 text-right font-medium">Gain (%)</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 pl-0 font-medium">Model</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 font-medium">Horizon</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 text-right font-medium">Val MAE</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 text-right font-medium">Test MAE</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 text-right font-medium">Test RMSE</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 text-right font-medium">Peak MAE</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 text-right font-medium">Baseline MAE</th>
+                <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 pr-0 text-right font-medium">Gain (%)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {filteredEvaluations.map((row) => (
                 <tr key={`${row.model_name}-${row.horizon_hours}`}>
-                  <td className="py-2">
+                  <td className="whitespace-nowrap px-2.5 py-2 pl-0">
                     <Badge variant={row.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
                       {row.model_name}
                     </Badge>
                   </td>
-                  <td className="py-2 font-mono text-slate-700 dark:text-slate-300">
+                  <td className="whitespace-nowrap px-2.5 py-2 font-mono text-slate-700 dark:text-slate-300">
                     {row.horizon_hours}h
                   </td>
-                  <td className="py-2 text-right font-mono">{row.val_mae.toFixed(4)}</td>
-                  <td className="py-2 text-right font-mono font-semibold text-slate-900 dark:text-white">
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono">{row.val_mae.toFixed(4)}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono font-semibold text-slate-900 dark:text-white">
                     {row.test_mae.toFixed(4)}
                   </td>
-                  <td className="py-2 text-right font-mono">{row.test_rmse.toFixed(4)}</td>
-                  <td className="py-2 text-right font-mono">{row.peak_mae.toFixed(4)}</td>
-                  <td className="py-2 text-right font-mono text-slate-500">
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono">{row.test_rmse.toFixed(4)}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono">{row.peak_mae.toFixed(4)}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono text-slate-500">
                     {row.baseline_test_mae.toFixed(4)}
                   </td>
-                  <td className="py-2 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                  <td className="whitespace-nowrap px-2.5 py-2 pr-0 text-right font-mono text-emerald-600 dark:text-emerald-400">
                     +{row.improvement_mae_pct.toFixed(1)}%
                   </td>
                 </tr>

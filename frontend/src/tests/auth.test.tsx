@@ -63,7 +63,7 @@ describe('PowerPulse Frontend Authentication', () => {
     const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement
     expect(passwordInput.type).toBe('password')
 
-    await user.click(screen.getByRole('button', { name: /show password/i }))
+    await user.click(screen.getByRole('button', { name: /show entered characters/i }))
     expect(passwordInput.type).toBe('text')
 
     await user.type(emailInput, 'invalid-email')
@@ -345,5 +345,64 @@ describe('PowerPulse Frontend Authentication', () => {
     await user.click(screen.getByRole('button', { name: /sign in/i }))
 
     expect(await screen.findByText(/please wait 45 second\(s\)/i)).toBeInTheDocument()
+  })
+
+  it('gives password input and visibility toggle distinct accessible names with aria-pressed and keyboard support on LoginPage and RegisterPage', async () => {
+    const user = userEvent.setup()
+
+    // LoginPage check
+    vi.spyOn(powerpulseApi, 'refresh').mockRejectedValueOnce(new Error('No session'))
+    renderWithProviders(
+      ['/login'],
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>
+    )
+
+    const loginPwdNodes = await screen.findAllByLabelText(/password/i)
+    expect(loginPwdNodes).toHaveLength(1)
+    const loginPwd = loginPwdNodes[0] as HTMLInputElement
+    expect(loginPwd.tagName).toBe('INPUT')
+    expect(loginPwd.type).toBe('password')
+
+    const loginToggle = screen.getByRole('button', { name: 'Show entered characters' })
+    expect(loginToggle).toHaveAttribute('aria-pressed', 'false')
+    loginToggle.focus()
+    await user.keyboard('{Enter}')
+    expect(loginPwd.type).toBe('text')
+    expect(screen.getByRole('button', { name: 'Hide entered characters' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    await user.keyboard(' ')
+    expect(loginPwd.type).toBe('password')
+
+    cleanup()
+    vi.restoreAllMocks()
+    setAccessToken(null)
+
+    // RegisterPage check (Password + Confirm password inputs only; toggle button never collides)
+    vi.spyOn(powerpulseApi, 'refresh').mockRejectedValueOnce(new Error('No session'))
+    renderWithProviders(
+      ['/register'],
+      <Routes>
+        <Route path="/register" element={<RegisterPage />} />
+      </Routes>
+    )
+
+    const regPwdNodes = await screen.findAllByLabelText(/password/i)
+    expect(regPwdNodes).toHaveLength(2)
+    expect(regPwdNodes.every((el) => el.tagName === 'INPUT')).toBe(true)
+
+    const regToggle = screen.getByRole('button', { name: 'Show entered characters' })
+    expect(regToggle).toHaveAttribute('aria-pressed', 'false')
+    regToggle.focus()
+    await user.keyboard('{Enter}')
+    expect((screen.getByLabelText(/^password$/i) as HTMLInputElement).type).toBe('text')
+    expect((screen.getByLabelText(/confirm password/i) as HTMLInputElement).type).toBe('text')
+    expect(screen.getByRole('button', { name: 'Hide entered characters' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
   })
 })

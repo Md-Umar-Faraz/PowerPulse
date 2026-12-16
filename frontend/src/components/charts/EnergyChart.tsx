@@ -84,7 +84,7 @@ export function EnergyChart({
               tick={{ fill: textColor, fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              width={44}
+              width={58}
               unit=" kWh"
             />
             <Tooltip

@@ -356,6 +356,74 @@ def test_forecast_api_detects_timestamp_gap(
     engine.dispose()
 
 
+@pytest.mark.parametrize(
+    ("bad_pred", "should_fail"),
+    [
+        (float("nan"), True),
+        (float("inf"), True),
+        (float("-inf"), True),
+        (-0.001, True),
+        (0.0, False),
+        (1.25, False),
+    ],
+)
+def test_forecast_rejects_non_finite_and_negative_predictions(
+    seeded_engine,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_pred: float,
+    should_fail: bool,
+) -> None:
+    """Verify generate_forecast rejects NaN, +inf, -inf, and negative outputs while accepting >= 0 finite values."""
+    import numpy as np
+    from app.ml.model_registry import LoadedModelEntry, ModelRegistry
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=ml_models_dir,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    class _StubModel:
+        def __init__(self, val: float) -> None:
+            self.val = val
+
+        def predict(self, _X):
+            return np.array([self.val], dtype=float)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(
+            client,
+            f"finite_{str(bad_pred).replace('-', 'neg').replace('.', '_')}@powerpulse.local",
+        )
+        registry: ModelRegistry = app.state.model_registry
+        orig_get_model = registry.get_model
+
+        def _patched_get_model(model_name: str, horizon: int) -> LoadedModelEntry:
+            real_entry = orig_get_model(model_name, horizon)
+            if horizon == 1:
+                return LoadedModelEntry(model=_StubModel(bad_pred), metadata=real_entry.metadata)
+            return real_entry
+
+        monkeypatch.setattr(registry, "get_model", _patched_get_model)
+        resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers=headers,
+        )
+        if should_fail:
+            assert resp.status_code == 503
+            assert resp.json()["error"]["code"] == "model_artifact_error"
+        else:
+            assert resp.status_code == 201
+            assert len(resp.json()["points"]) == 24
+            assert resp.json()["points"][0]["predicted_energy_kwh"] == pytest.approx(bad_pred)
+
+
 def _yield_session(engine):
     with Session(engine) as session:
         yield session

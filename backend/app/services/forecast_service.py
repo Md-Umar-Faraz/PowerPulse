@@ -89,7 +89,7 @@ def generate_forecast(
             )
 
         pred = float(entry.model.predict(X_df)[0])
-        if math.isnan(pred) or pred < 0.0:
+        if not math.isfinite(pred) or pred < 0.0:
             raise ModelArtifactError(
                 f"Invalid prediction produced by {model_name} horizon {h}h: {pred}"
             )

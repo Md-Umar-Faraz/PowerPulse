@@ -281,4 +281,93 @@ describe('Phase 11.6 — UI Polish, Title Semantics & Logout Redirect', () => {
       setAccessToken(null)
     }
   })
+
+  it('consistently redirects to / on Sign Out across all DashboardLayout routes including /admin/users and on logout API failure', async () => {
+    const user = userEvent.setup()
+
+    const cases: Array<{ path: string; failLogout: boolean }> = [
+      { path: '/', failLogout: false },
+      { path: '/consumption', failLogout: false },
+      { path: '/models', failLogout: false },
+      { path: '/forecast', failLogout: false },
+      { path: '/history', failLogout: false },
+      { path: '/admin/users', failLogout: false },
+      { path: '/forecast', failLogout: true },
+    ]
+
+    for (const { path, failLogout } of cases) {
+      vi.spyOn(powerpulseApi, 'refresh').mockResolvedValueOnce({
+        access_token: 'tok-admin',
+        token_type: 'bearer',
+        expires_in: 900,
+        user: ADMIN_USER,
+      })
+
+      if (failLogout) {
+        vi.spyOn(powerpulseApi, 'logout').mockRejectedValueOnce(new Error('Network offline'))
+      } else {
+        vi.spyOn(powerpulseApi, 'logout').mockResolvedValueOnce(undefined)
+      }
+
+      renderWithProviders(
+        [path],
+        <Routes>
+          <Route element={<DashboardLayout />}>
+            <Route
+              path="/"
+              element={
+                <>
+                  <LocationProbe />
+                  <div data-testid="overview-landing">Overview Landing</div>
+                </>
+              }
+            />
+            <Route path="/consumption" element={<div data-testid="page-consumption">Consumption</div>} />
+            <Route path="/models" element={<div data-testid="page-models">Models</div>} />
+            <Route
+              path="/forecast"
+              element={
+                <ProtectedRoute>
+                  <div data-testid="page-forecast">Forecast</div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/history"
+              element={
+                <ProtectedRoute>
+                  <div data-testid="page-history">History</div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/users"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <div data-testid="page-admin">Admin Users</div>
+                </ProtectedRoute>
+              }
+            />
+          </Route>
+          <Route path="/login" element={<div data-testid="login-screen">Login Screen</div>} />
+        </Routes>
+      )
+
+      const signOutBtn = await within(screen.getByRole('banner')).findByRole('button', {
+        name: 'Sign out',
+      })
+      await user.click(signOutBtn)
+
+      await waitFor(() => expect(screen.getByTestId('overview-landing')).toBeInTheDocument())
+      expect(screen.getByTestId('current-path')).toHaveTextContent('/')
+      expect(screen.queryByTestId('login-screen')).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(within(screen.getByRole('banner')).getByRole('link', { name: /sign in/i })).toBeInTheDocument()
+      )
+
+      cleanup()
+      vi.restoreAllMocks()
+      setAccessToken(null)
+    }
+  })
 })
