@@ -16,8 +16,14 @@ RUN groupadd --system --gid 1001 appuser \
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 
-# Copy backend source code
+# Copy backend source code and required processed seed files (excludes hourly_features.csv & data/raw/)
 COPY backend /app/backend
+COPY data/processed/hourly_energy.csv \
+     data/processed/split_metadata.json \
+     data/processed/model_comparison.csv \
+     data/processed/evaluation_report.json \
+     data/processed/forecast_24h.csv \
+     /app/data/processed/
 
 # Path A (local dev): leave /app/ml/models as mountpoint for docker-compose volume.
 # Path B (remote Render build): fetch & SHA-256 verify versioned archive at build time.
@@ -25,7 +31,10 @@ ARG MODEL_ARCHIVE_URL=""
 ARG MODEL_ARCHIVE_SHA256=""
 ARG ALLOW_INSECURE_HTTP="false"
 
-RUN mkdir -p /app/ml/models \
+RUN for f in hourly_energy.csv split_metadata.json model_comparison.csv evaluation_report.json forecast_24h.csv; do \
+        [ -s "/app/data/processed/$f" ] || { echo "Missing required seed file: /app/data/processed/$f" >&2; exit 1; }; \
+    done \
+    && mkdir -p /app/ml/models \
     && if [ -n "$MODEL_ARCHIVE_URL" ] || [ -n "$MODEL_ARCHIVE_SHA256" ]; then \
          INSECURE_FLAG=""; \
          if [ "$ALLOW_INSECURE_HTTP" = "true" ]; then INSECURE_FLAG="--allow-insecure-http"; fi; \

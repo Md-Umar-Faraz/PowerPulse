@@ -52,7 +52,10 @@ def get_trusted_client_ip(request: Request, settings: Settings) -> str:
             pass
 
     # Fallback: walk X-Forwarded-For from right to left, returning first untrusted IP
-    xff = request.headers.get("x-forwarded-for", "")
+    if hasattr(request.headers, "getlist"):
+        xff = ",".join(request.headers.getlist("x-forwarded-for"))
+    else:
+        xff = request.headers.get("x-forwarded-for", "")
     if xff:
         parts = [p.strip() for p in xff.split(",") if p.strip()]
         for candidate in reversed(parts):

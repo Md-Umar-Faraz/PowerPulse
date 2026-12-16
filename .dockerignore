@@ -1,5 +1,7 @@
-# Exclude large data/model/archive artifacts from image build context (mounted read-only at runtime)
-data/
+# Exclude large raw/feature/model/archive artifacts from image build context
+data/raw/
+data/processed/hourly_features.csv
+data/processed/baseline_results.csv
 dist/
 ml/models/
 household_power_consumption/

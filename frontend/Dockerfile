@@ -17,10 +17,13 @@ RUN npm run build
 # Stage 2: Serve static bundle with Nginx
 FROM nginx:1.27-alpine
 
-COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
+ENV PORT=80 \
+    BACKEND_ORIGIN=http://backend:8000
+
+COPY frontend/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=builder /app/frontend/dist /usr/share/nginx/html
 
 EXPOSE 80
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -q --spider http://127.0.0.1:80/ || exit 1
+    CMD sh -c "wget -q --spider http://127.0.0.1:${PORT:-80}/ || exit 1"

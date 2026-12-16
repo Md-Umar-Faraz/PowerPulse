@@ -13,5 +13,9 @@
 	reverse_proxy frontend:80 {
 		header_up Host {host}
 		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up -CF-Connecting-IP
+		header_up -True-Client-IP
+		header_up -Forwarded
 	}
 }

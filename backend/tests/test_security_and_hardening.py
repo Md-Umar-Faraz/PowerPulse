@@ -268,6 +268,38 @@ def test_rate_limit_isolation_across_two_hop_proxy_clients(
         )
 
 
+def test_narrow_proxy_cidrs_exclude_docker_gateway_and_stop_spoofed_xff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only exact /32 proxy container IPs are trusted; Docker gateway .1 and spoofed left XFF entries are ignored."""
+    from starlette.datastructures import Headers
+
+    narrow_cidrs = ["127.0.0.1/32", "::1/128", "172.22.0.4/32", "172.22.0.5/32"]
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", '["127.0.0.1/32","::1/128","172.22.0.4/32","172.22.0.5/32"]')
+    settings = _make_settings(TRUSTED_PROXY_CIDRS=narrow_cidrs)
+
+    # Nginx (.4) forwards traffic from Caddy (.5) connecting from Docker gateway (.1)
+    # with an attacker-injected leftmost IP: must stop at .1, never trust attacker's 203.0.113.10.
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="172.22.0.4"),
+        headers=Headers(
+            raw=[
+                (b"x-real-ip", b"172.22.0.5"),
+                (b"x-forwarded-for", b"203.0.113.10, 172.22.0.1"),
+                (b"x-forwarded-for", b"172.22.0.5"),
+            ]
+        ),
+    )
+    assert get_trusted_client_ip(req, settings) == "172.22.0.1"
+
+    # Gateway .1 or non-proxy container .2 connecting directly to backend cannot spoof headers
+    gateway_direct = SimpleNamespace(
+        client=SimpleNamespace(host="172.22.0.1"),
+        headers=Headers({"x-real-ip": "198.51.100.99", "x-forwarded-for": "198.51.100.99"}),
+    )
+    assert get_trusted_client_ip(gateway_direct, settings) == "172.22.0.1"
+
+
 def test_trusted_proxy_cidrs_rejects_wildcard_and_invalid_entries() -> None:
     with pytest.raises(ValueError, match="Wildcard CIDR"):
         _make_settings(TRUSTED_PROXY_CIDRS=["0.0.0.0/0"])
@@ -592,6 +624,39 @@ def test_backend_dockerfile_supports_dynamic_render_port_and_default_8000() -> N
         text=True,
     )
     assert render_out == "10000"
+
+
+def test_dockerfiles_and_nginx_template_support_seed_data_and_runtime_env() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    backend_df = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+
+    for seed_file in (
+        "hourly_energy.csv",
+        "split_metadata.json",
+        "model_comparison.csv",
+        "evaluation_report.json",
+        "forecast_24h.csv",
+    ):
+        assert seed_file in backend_df
+
+    # When running from the full repository (host/CI), also verify .dockerignore & frontend Nginx template
+    if (repo_root / "frontend" / "Dockerfile").exists():
+        frontend_df = (repo_root / "frontend" / "Dockerfile").read_text(encoding="utf-8")
+        nginx_tpl = (repo_root / "frontend" / "nginx.conf.template").read_text(encoding="utf-8")
+        dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
+
+        assert "data/raw/" in dockerignore
+        assert "data/processed/hourly_features.csv" in dockerignore
+
+        assert "ENV PORT=80" in frontend_df
+        assert "BACKEND_ORIGIN=http://backend:8000" in frontend_df
+        assert "/etc/nginx/templates/default.conf.template" in frontend_df
+        assert "${PORT:-80}" in frontend_df
+
+        assert "listen ${PORT};" in nginx_tpl
+        assert "proxy_pass ${BACKEND_ORIGIN}/api/;" in nginx_tpl
+        assert "proxy_pass ${BACKEND_ORIGIN}/health/;" in nginx_tpl
+        assert "proxy_hide_header Strict-Transport-Security;" in nginx_tpl
 
 
 def _yield_sess(engine):
