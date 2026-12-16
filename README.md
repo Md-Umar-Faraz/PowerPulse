@@ -142,6 +142,24 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --w
 - Backend Swagger UI (dev overlay only): `http://localhost:8000/docs`
 - PostgreSQL (dev overlay only): `localhost:5432`
 
+### Render Deployment Preparation (Not Yet Provisioned)
+
+> **Status:** No Render services or database have been created, and no public deployment has occurred. Do **not** assume Static Site CDN rewrites act as an external reverse proxy.
+
+**Target Same-Origin Render Architecture:**
+1. **Frontend (`Nginx` Docker Web Service):** Receives public HTTPS traffic from Render's edge, serves the React SPA bundle (`VITE_API_BASE_URL=""`), and reverse-proxies `/api/*` and `/health/*` to FastAPI over Render private networking.
+2. **Backend (Private `FastAPI` Docker Service):** Unexposed publicly; runs single-worker Uvicorn (`--workers 1`) bound to `${PORT:-8000}` and connects to Render PostgreSQL via its **internal** connection URL.
+3. **Database (`Render PostgreSQL`):** Connected via internal URL (`postgres://` / `postgresql://` auto-normalized to `postgresql+psycopg://`).
+
+**Compatibility, Tier & Region Constraints:**
+- **Service Tiers:** Render Private Services (and inbound private-network routing between services) require a **paid Render tier** and are **not** supported on Free Web Services.
+- **Same-Region Requirement:** Frontend Nginx, Private FastAPI backend, and Render PostgreSQL must reside in the **exact same Render workspace and geographic region** for private networking.
+- **Browser Auth & Cookies:** Because Nginx serves both SPA assets and `/api/*`, browser requests stay **same-origin**, allowing `HttpOnly; Secure; SameSite=lax; Path=/api/v1/auth` refresh cookies without third-party cookie blocking.
+- **Required [`frontend/nginx.conf`](frontend/nginx.conf) / [`frontend/Dockerfile`](frontend/Dockerfile) Changes Before Provisioning:** Current files preserve local Docker Compose defaults (`listen 80;` and `proxy_pass http://backend:8000/`). Before Render provisioning, Nginx must bind `${PORT}`, parameterize the private backend upstream URL, and ensure health probes pass without bypassing `TrustedHostMiddleware`.
+- **Host Header & Health Checks:** Backend `TrustedHostMiddleware` (`ALLOWED_HOSTS`, no wildcards in production) must explicitly allow the forwarded `Host` header plus `127.0.0.1` for local Docker `HEALTHCHECK` probes on `/health/ready`.
+- **Forwarded Headers & `TRUSTED_PROXY_CIDRS` (Pending Verification):** Render edge proxies (Cloudflare-backed) inject `CF-Connecting-IP`, `True-Client-IP`, and `X-Forwarded-For`, and Nginx adds a second hop. Keep `TRUSTED_PROXY_CIDRS` strictly configurable and verify real proxy headers/IP ranges against current Render documentation upon deployment rather than guessing CIDRs or trusting arbitrary headers.
+- **Required Production Backend Variables:** `ENVIRONMENT=production`, `DATABASE_URL`, `JWT_SECRET_KEY`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, `HTTPS_ENABLED=true`, `CORS_ORIGINS` (`https://...`, no `*`), `CSRF_TRUSTED_ORIGINS` (`https://...`, no `*`), `ALLOWED_HOSTS` (explicit hosts, no `*`), `TRUSTED_PROXY_CIDRS` (explicit non-wildcard CIDRs).
+
 ---
 
 ## 5. Local Setup (Outside Docker)

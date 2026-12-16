@@ -232,18 +232,62 @@ describe('PowerPulse Frontend Authentication', () => {
   })
 
   it('automatically refreshes access token on 401 and retries original API request', async () => {
-    setAccessToken('expired-access-token')
-    let callCount = 0
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (
+          _name: string,
+          optionsOrCb: unknown,
+          maybeCb?: () => Promise<unknown>
+        ) => {
+          const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!
+          return cb()
+        },
+      },
+    })
 
-    apiClient.defaults.adapter = async (config) => {
-      if (config.url === '/api/v1/auth/refresh') {
+    try {
+      setAccessToken('expired-access-token')
+      let callCount = 0
+
+      apiClient.defaults.adapter = async (config) => {
+        if (config.url === '/api/v1/auth/refresh') {
+          return {
+            data: {
+              access_token: 'fresh-access-token',
+              token_type: 'bearer',
+              expires_in: 900,
+              user: MOCK_USER,
+            },
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            config,
+          }
+        }
+
+        callCount += 1
+        if (callCount === 1) {
+          const err = new Error('Unauthorized') as Error & {
+            isAxiosError: boolean
+            config: typeof config
+            response: { status: number; data: unknown; statusText: string; headers: object; config: typeof config }
+          }
+          err.isAxiosError = true
+          err.config = config
+          err.response = {
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+            data: { error: { code: 'token_expired', message: 'Expired' } },
+          }
+          throw err
+        }
+
         return {
-          data: {
-            access_token: 'fresh-access-token',
-            token_type: 'bearer',
-            expires_in: 900,
-            user: MOCK_USER,
-          },
+          data: MOCK_USER,
           status: 200,
           statusText: 'OK',
           headers: {},
@@ -251,38 +295,17 @@ describe('PowerPulse Frontend Authentication', () => {
         }
       }
 
-      callCount += 1
-      if (callCount === 1) {
-        const err = new Error('Unauthorized') as Error & {
-          isAxiosError: boolean
-          config: typeof config
-          response: { status: number; data: unknown; statusText: string; headers: object; config: typeof config }
-        }
-        err.isAxiosError = true
-        err.config = config
-        err.response = {
-          status: 401,
-          statusText: 'Unauthorized',
-          headers: {},
-          config,
-          data: { error: { code: 'token_expired', message: 'Expired' } },
-        }
-        throw err
-      }
-
-      return {
-        data: MOCK_USER,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        config,
+      const me = await powerpulseApi.getMe()
+      expect(me.email).toBe('jane@powerpulse.local')
+      expect(callCount).toBe(2)
+      expect(getAccessToken()).toBe('fresh-access-token')
+    } finally {
+      if (originalLocks) {
+        Object.defineProperty(navigator, 'locks', originalLocks)
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).locks
       }
     }
-
-    const me = await powerpulseApi.getMe()
-    expect(me.email).toBe('jane@powerpulse.local')
-    expect(callCount).toBe(2)
-    expect(getAccessToken()).toBe('fresh-access-token')
   })
 
   it('formats 429 rate-limit responses with Retry-After cleanly in UI and error normalizer', async () => {

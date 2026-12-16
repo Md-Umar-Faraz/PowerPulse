@@ -6,7 +6,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.exceptions import (
@@ -127,11 +128,23 @@ def rotate_refresh_session(
         raise AuthenticationError("Refresh token cookie is missing.", code="missing_refresh_token")
 
     token_hash = hash_refresh_token(raw_refresh_token)
-    token_row = db.scalar(
-        select(RefreshToken)
-        .options(joinedload(RefreshToken.user))
-        .where(RefreshToken.token_hash == token_hash)
-    )
+    is_postgresql = db.bind is not None and db.bind.dialect.name == "postgresql"
+    stmt = select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+    if is_postgresql:
+        # Non-blocking row lock guarantees concurrent duplicate requests do not race
+        # and accidentally trip sequential replay detection against the newly rotated token.
+        stmt = stmt.with_for_update(nowait=True)
+    try:
+        token_row = db.scalar(stmt)
+    except OperationalError as exc:
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate == "55P03" or "could not obtain lock" in str(exc).lower():
+            db.rollback()
+            raise ConflictError(
+                "Session refresh is already in progress. Please retry.",
+                code="refresh_in_progress",
+            ) from exc
+        raise
     if token_row is None:
         raise AuthenticationError("Invalid refresh token.", code="invalid_refresh_token")
 
@@ -158,7 +171,7 @@ def rotate_refresh_session(
         db.commit()
         raise AuthenticationError("Refresh token has expired.", code="refresh_token_expired")
 
-    user = token_row.user
+    user = db.get(User, token_row.user_id)
     if user is None or not user.is_active:
         token_row.revoked_at = now
         db.commit()
@@ -178,7 +191,6 @@ def rotate_refresh_session(
 
     token_row.revoked_at = now
     token_row.replaced_by_id = new_row.id
-    db.commit()
 
     access_token, expires_in = create_access_token(
         user_id=user.id,
@@ -186,6 +198,7 @@ def rotate_refresh_session(
         role=user.role,
         settings=settings,
     )
+    db.commit()
     return (
         AuthTokenResponse(
             access_token=access_token,
@@ -248,6 +261,15 @@ def update_user_role(
     user.role = role
     if is_active is not None:
         user.is_active = is_active
+        if is_active is False:
+            db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == user.id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+                .values(revoked_at=_utcnow())
+            )
     db.commit()
     db.refresh(user)
     return user

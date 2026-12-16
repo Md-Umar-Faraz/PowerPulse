@@ -4,10 +4,68 @@ import type { ApiErrorEnvelope, AuthTokenResponse } from '../types/api'
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL
 const baseURL = rawBaseUrl !== undefined ? rawBaseUrl : ''
 
+const REFRESH_LOCK_NAME = 'powerpulse_auth_refresh'
+const DEFAULT_LOCK_TIMEOUT_MS = 10000
+const AUTH_CHANNEL_NAME = 'powerpulse_auth_events'
+
 // Access token lives strictly in memory (never localStorage or sessionStorage)
 let inMemoryAccessToken: string | null = null
 let onSessionExpired: (() => void) | null = null
-let inflightRefresh: Promise<string | null> | null = null
+let inflightRefresh: Promise<AuthTokenResponse> | null = null
+let inTabAuthQueue: Promise<unknown> = Promise.resolve()
+let authEpoch = 0
+
+export class NormalizedApiError extends Error {
+  status?: number
+  code: string
+  details?: Record<string, unknown>
+  retryAfterSeconds?: number
+
+  constructor(
+    message: string,
+    code: string,
+    status?: number,
+    details?: Record<string, unknown>,
+    retryAfterSeconds?: number
+  ) {
+    super(message)
+    this.name = 'NormalizedApiError'
+    this.code = code
+    this.status = status
+    this.details = details
+    this.retryAfterSeconds = retryAfterSeconds
+  }
+}
+
+export class AuthCoordinationError extends NormalizedApiError {
+  constructor(
+    message: string,
+    code: 'auth_lock_timeout' | 'auth_lock_unsupported' | 'session_invalidated'
+  ) {
+    super(message, code)
+    this.name = 'AuthCoordinationError'
+  }
+}
+
+export function postAuthEvent(type: 'logout' | 'refresh_completed', epoch: number): void {
+  if (typeof BroadcastChannel === 'undefined') return
+  try {
+    const channel = new BroadcastChannel(AUTH_CHANNEL_NAME)
+    // Broadcast non-secret coordination metadata only (never tokens or credentials)
+    channel.postMessage({ type, epoch })
+    channel.close()
+  } catch {
+    // Ignore BroadcastChannel unavailability in restricted contexts
+  }
+}
+
+export function getAuthChannelName(): string {
+  return AUTH_CHANNEL_NAME
+}
+
+export function getAuthEpoch(): number {
+  return authEpoch
+}
 
 export function setAccessToken(token: string | null): void {
   inMemoryAccessToken = token
@@ -17,8 +75,107 @@ export function getAccessToken(): string | null {
   return inMemoryAccessToken
 }
 
+export function completeAuthenticatedSession(token: string): number {
+  authEpoch += 1
+  inMemoryAccessToken = token
+  inflightRefresh = null
+  return authEpoch
+}
+
+export function invalidateAuthSession(options?: { broadcast?: boolean }): number {
+  authEpoch += 1
+  inMemoryAccessToken = null
+  inflightRefresh = null
+  if (options?.broadcast) {
+    postAuthEvent('logout', authEpoch)
+  }
+  return authEpoch
+}
+
 export function setSessionExpiredHandler(handler: (() => void) | null): void {
   onSessionExpired = handler
+}
+
+/** Serialize auth transitions within the current tab only (not cross-tab protection). */
+function enqueueInTabAuthOperation<T>(task: () => Promise<T>): Promise<T> {
+  const run = inTabAuthQueue.then(task, task)
+  inTabAuthQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+/**
+ * Acquire an exclusive cross-tab Web Lock before executing a refresh or logout task.
+ * Fails closed if the browser lacks Web Locks API support or if acquisition times out;
+ * never falls back to an unlocked operation or stores tokens in browser storage.
+ */
+export async function withCrossTabRefreshLock<T>(
+  task: () => Promise<T>,
+  options?: { timeoutMs?: number }
+): Promise<T> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.locks ||
+    typeof navigator.locks.request !== 'function'
+  ) {
+    throw new AuthCoordinationError(
+      'Cross-tab authentication coordination requires the browser Web Locks API.',
+      'auth_lock_unsupported'
+    )
+  }
+
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  let lockEntered = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  if (controller && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      if (!lockEntered) {
+        controller.abort(
+          new AuthCoordinationError(
+            'Timed out waiting for cross-tab authentication lock.',
+            'auth_lock_timeout'
+          )
+        )
+      }
+    }, timeoutMs)
+  }
+
+  try {
+    const lockOptions = controller ? { signal: controller.signal } : {}
+    return await navigator.locks.request(REFRESH_LOCK_NAME, lockOptions, async () => {
+      lockEntered = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (controller?.signal.aborted) {
+        throw new AuthCoordinationError(
+          'Timed out waiting for cross-tab authentication lock.',
+          'auth_lock_timeout'
+        )
+      }
+      return await task()
+    })
+  } catch (err) {
+    if (err instanceof AuthCoordinationError) {
+      throw err
+    }
+    if (controller?.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new AuthCoordinationError(
+        'Timed out waiting for cross-tab authentication lock.',
+        'auth_lock_timeout'
+      )
+    }
+    throw err
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
 }
 
 export const apiClient = axios.create({
@@ -44,24 +201,85 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
-async function runSingleFlightRefresh(): Promise<string | null> {
+export async function refreshSessionWithLock(options?: {
+  timeoutMs?: number
+}): Promise<AuthTokenResponse> {
   if (!inflightRefresh) {
-    inflightRefresh = apiClient
-      .post<AuthTokenResponse>('/api/v1/auth/refresh')
-      .then(({ data }) => {
-        setAccessToken(data.access_token)
-        return data.access_token
-      })
-      .catch(() => {
-        setAccessToken(null)
-        onSessionExpired?.()
-        return null
-      })
-      .finally(() => {
+    const capturedEpoch = authEpoch
+    const promise = enqueueInTabAuthOperation(() =>
+      withCrossTabRefreshLock(
+        async () => {
+          if (authEpoch !== capturedEpoch) {
+            throw new AuthCoordinationError(
+              'Session invalidated before refresh could execute.',
+              'session_invalidated'
+            )
+          }
+
+          const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
+
+          if (authEpoch !== capturedEpoch) {
+            throw new AuthCoordinationError(
+              'Session invalidated while refresh was in flight.',
+              'session_invalidated'
+            )
+          }
+
+          inMemoryAccessToken = data.access_token
+          postAuthEvent('refresh_completed', authEpoch)
+          return data
+        },
+        { timeoutMs: options?.timeoutMs }
+      )
+    ).finally(() => {
+      if (inflightRefresh === promise) {
         inflightRefresh = null
-      })
+      }
+    })
+    inflightRefresh = promise
   }
   return inflightRefresh
+}
+
+export async function logoutSessionWithLock(options?: { timeoutMs?: number }): Promise<void> {
+  invalidateAuthSession({ broadcast: true })
+  await enqueueInTabAuthOperation(() =>
+    withCrossTabRefreshLock(
+      async () => {
+        await apiClient.post('/api/v1/auth/logout')
+      },
+      { timeoutMs: options?.timeoutMs }
+    )
+  )
+}
+
+async function runSingleFlightRefresh(rejectedToken?: string): Promise<{
+  token: string | null
+  epochAtStart: number
+}> {
+  const capturedEpoch = authEpoch
+
+  // If another in-tab operation already refreshed or logged in with a usable token, reuse it.
+  if (inMemoryAccessToken && rejectedToken !== undefined && inMemoryAccessToken !== rejectedToken) {
+    return { token: inMemoryAccessToken, epochAtStart: capturedEpoch }
+  }
+
+  try {
+    const data = await refreshSessionWithLock()
+    if (authEpoch !== capturedEpoch) {
+      return { token: null, epochAtStart: capturedEpoch }
+    }
+    return { token: data.access_token, epochAtStart: capturedEpoch }
+  } catch (err) {
+    // Only clear session state if authEpoch was NOT already superseded by a logout or newer login.
+    if (authEpoch === capturedEpoch) {
+      if (!(err instanceof AuthCoordinationError && err.code === 'session_invalidated')) {
+        setAccessToken(null)
+        onSessionExpired?.()
+      }
+    }
+    return { token: null, epochAtStart: capturedEpoch }
+  }
 }
 
 apiClient.interceptors.response.use(
@@ -78,8 +296,10 @@ apiClient.interceptors.response.use(
       !AUTH_NO_REFRESH_PATHS.some((p) => reqUrl.includes(p))
     ) {
       originalRequest._retry = true
-      const newToken = await runSingleFlightRefresh()
-      if (newToken) {
+      const rawAuth = String(originalRequest.headers?.Authorization ?? '')
+      const rejectedToken = rawAuth.startsWith('Bearer ') ? rawAuth.slice(7) : undefined
+      const { token: newToken, epochAtStart } = await runSingleFlightRefresh(rejectedToken)
+      if (newToken && authEpoch === epochAtStart) {
         originalRequest.headers.Authorization = `Bearer ${newToken}`
         return apiClient(originalRequest)
       }
@@ -88,28 +308,6 @@ apiClient.interceptors.response.use(
     return Promise.reject(error)
   }
 )
-
-export class NormalizedApiError extends Error {
-  status?: number
-  code: string
-  details?: Record<string, unknown>
-  retryAfterSeconds?: number
-
-  constructor(
-    message: string,
-    code: string,
-    status?: number,
-    details?: Record<string, unknown>,
-    retryAfterSeconds?: number
-  ) {
-    super(message)
-    this.name = 'NormalizedApiError'
-    this.code = code
-    this.status = status
-    this.details = details
-    this.retryAfterSeconds = retryAfterSeconds
-  }
-}
 
 export function extractApiError(err: unknown): NormalizedApiError {
   if (err instanceof NormalizedApiError) return err

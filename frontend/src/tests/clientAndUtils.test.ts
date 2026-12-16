@@ -5,11 +5,16 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { AuthProvider, useAuth } from '../context/AuthContext'
 import {
   apiClient,
+  AuthCoordinationError,
   extractApiError,
   getAccessToken,
+  getAuthChannelName,
+  invalidateAuthSession,
   NormalizedApiError,
+  refreshSessionWithLock,
   setAccessToken,
   setSessionExpiredHandler,
+  withCrossTabRefreshLock,
 } from '../api/client'
 import { powerpulseApi } from '../api/powerpulse'
 import {
@@ -21,7 +26,7 @@ import {
   formatUtcTimestamp,
   isValidNaiveDateTimeInput,
 } from '../utils/format'
-import type { UserResponse } from '../types/api'
+import type { AuthTokenResponse, UserResponse } from '../types/api'
 
 const SAMPLE_USER: UserResponse = {
   id: 'u-1',
@@ -51,19 +56,91 @@ function makeAxiosHttpError(
   })
 }
 
+function installMockWebLocks() {
+  let queue: Promise<void> = Promise.resolve()
+
+  const mockLocks = {
+    request: vi.fn(
+      (
+        _name: string,
+        optionsOrCb: { signal?: AbortSignal } | (() => Promise<unknown>),
+        maybeCb?: () => Promise<unknown>
+      ) => {
+        const options = typeof optionsOrCb === 'function' ? {} : optionsOrCb
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!
+
+        if (options.signal?.aborted) {
+          return Promise.reject(
+            options.signal.reason ?? new DOMException('Aborted', 'AbortError')
+          )
+        }
+
+        let rejectPendingWait: ((reason?: unknown) => void) | null = null
+        let settled = false
+
+        const run = queue.then(async () => {
+          if (options.signal?.aborted) {
+            throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
+          }
+          settled = true
+          return await cb()
+        })
+
+        const nextQueue = run.then(
+          () => undefined,
+          () => undefined
+        )
+        queue = nextQueue
+
+        if (!options.signal) {
+          return run
+        }
+
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+          rejectPendingWait = reject
+          options.signal!.addEventListener(
+            'abort',
+            () => {
+              if (!settled) {
+                reject(options.signal!.reason ?? new DOMException('Aborted', 'AbortError'))
+              }
+            },
+            { once: true }
+          )
+        })
+        void rejectPendingWait
+        return Promise.race([run, abortPromise])
+      }
+    ),
+  }
+
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: mockLocks,
+  })
+  return mockLocks
+}
+
 describe('Stage 4A: API Client & Refresh Concurrency', () => {
   const defaultAdapter = apiClient.defaults.adapter
+  const originalLocksDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
 
   beforeEach(() => {
     vi.restoreAllMocks()
-    setAccessToken(null)
+    invalidateAuthSession()
     setSessionExpiredHandler(null)
+    installMockWebLocks()
   })
 
   afterEach(() => {
     apiClient.defaults.adapter = defaultAdapter
-    setAccessToken(null)
+    invalidateAuthSession()
     setSessionExpiredHandler(null)
+    if (originalLocksDescriptor) {
+      Object.defineProperty(navigator, 'locks', originalLocksDescriptor)
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).locks
+    }
     cleanup()
   })
 
@@ -317,5 +394,406 @@ describe('Stage 4A: Formatting & Naive Timestamp Utilities', () => {
     expect(formatKwh(null)).toBe('—')
     expect(formatKwh(undefined)).toBe('—')
     expect(formatKwh(Number.NaN)).toBe('—')
+  })
+})
+
+describe('Phase 13.4.1: Cross-Tab Web Locks, Epoch Guards & Logout Races', () => {
+  const defaultAdapter = apiClient.defaults.adapter
+  const originalLocksDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  const originalBroadcastChannel = globalThis.BroadcastChannel
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    invalidateAuthSession()
+    setSessionExpiredHandler(null)
+  })
+
+  afterEach(() => {
+    apiClient.defaults.adapter = defaultAdapter
+    invalidateAuthSession()
+    setSessionExpiredHandler(null)
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    globalThis.BroadcastChannel = originalBroadcastChannel
+    if (originalLocksDescriptor) {
+      Object.defineProperty(navigator, 'locks', originalLocksDescriptor)
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).locks
+    }
+    cleanup()
+  })
+
+  it('prevents same-tab logout from being resurrected by a late refresh response (even if logout API fails)', async () => {
+    installMockWebLocks()
+    let resolveRefresh!: (val: unknown) => void
+    const deferredRefresh = new Promise((resolve) => {
+      resolveRefresh = resolve
+    })
+
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        const res = await deferredRefresh
+        return { data: res, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      if (config.url === '/api/v1/auth/logout') {
+        throw makeAxiosHttpError(503, { error: { code: 'network', message: 'Offline' } }, config)
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+
+    let authCtx!: ReturnType<typeof useAuth>
+    function Harness() {
+      authCtx = useAuth()
+      return React.createElement(
+        'div',
+        null,
+        React.createElement('span', { 'data-testid': 'is-auth' }, String(authCtx.isAuthenticated)),
+        React.createElement('span', { 'data-testid': 'is-load' }, String(authCtx.isLoading))
+      )
+    }
+
+    render(React.createElement(AuthProvider, null, React.createElement(Harness)))
+    await waitFor(() => expect(screen.getByTestId('is-load')).toHaveTextContent('true'))
+
+    // User initiates logout while initial restoreSession() refresh is still in flight;
+    // epoch & in-memory token must invalidate immediately before network logout completes.
+    let logoutPromise!: Promise<void>
+    act(() => {
+      logoutPromise = authCtx.logout()
+    })
+    expect(getAccessToken()).toBeNull()
+
+    // Late refresh resolves -> epoch mismatch prevents restoring token or user,
+    // and queued logout executes afterward (failing with 503) without restoring auth state.
+    await act(async () => {
+      resolveRefresh({
+        access_token: 'late-stale-tok',
+        token_type: 'bearer',
+        expires_in: 900,
+        user: SAMPLE_USER,
+      })
+      await expect(logoutPromise).rejects.toBeInstanceOf(NormalizedApiError)
+    })
+
+    expect(getAccessToken()).toBeNull()
+    expect(screen.getByTestId('is-auth')).toHaveTextContent('false')
+    expect(window.localStorage.length).toBe(0)
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('prevents cross-tab BroadcastChannel logout from being overwritten by an in-flight refresh', async () => {
+    installMockWebLocks()
+    const listeners = new Set<(event: MessageEvent) => void>()
+
+    class MockBroadcastChannel {
+      name: string
+      onmessage: ((event: MessageEvent) => void) | null = null
+      constructor(name: string) {
+        this.name = name
+      }
+      postMessage(data: unknown) {
+        for (const fn of listeners) {
+          fn(new MessageEvent('message', { data }))
+        }
+      }
+      set onmessageHandler(fn: ((event: MessageEvent) => void) | null) {
+        this.onmessage = fn
+      }
+      close() {
+        if (this.onmessage) listeners.delete(this.onmessage)
+      }
+    }
+
+    globalThis.BroadcastChannel = class extends MockBroadcastChannel {
+      constructor(name: string) {
+        super(name)
+        const proxy = (ev: MessageEvent) => this.onmessage?.(ev)
+        listeners.add(proxy)
+        this.close = () => listeners.delete(proxy)
+      }
+    } as unknown as typeof BroadcastChannel
+
+    let resolveRefresh!: (val: unknown) => void
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        const res = await new Promise((resolve) => {
+          resolveRefresh = resolve
+        })
+        return { data: res, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+
+    function Harness() {
+      const { isAuthenticated, isLoading } = useAuth()
+      return React.createElement(
+        'div',
+        null,
+        React.createElement('span', { 'data-testid': 'xt-load' }, String(isLoading)),
+        React.createElement('span', { 'data-testid': 'xt-auth' }, String(isAuthenticated))
+      )
+    }
+
+    render(React.createElement(AuthProvider, null, React.createElement(Harness)))
+    await waitFor(() => expect(resolveRefresh).toBeTypeOf('function'))
+
+    // Simulate another tab broadcasting logout before our refresh resolves
+    act(() => {
+      const otherTab = new BroadcastChannel(getAuthChannelName())
+      otherTab.postMessage({ type: 'logout', epoch: 99 })
+      otherTab.close()
+    })
+
+    await act(async () => {
+      resolveRefresh({
+        access_token: 'resurrected-jwt',
+        token_type: 'bearer',
+        expires_in: 900,
+        user: SAMPLE_USER,
+      })
+      await new Promise((r) => setTimeout(r, 0))
+    })
+
+    expect(getAccessToken()).toBeNull()
+    expect(screen.getByTestId('xt-auth')).toHaveTextContent('false')
+  })
+
+  it('serializes overlapping logout and refresh through the cross-tab lock and releases lock on failure', async () => {
+    installMockWebLocks()
+    const events: string[] = []
+    let releaseFirst!: () => void
+
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        events.push('refresh-start')
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+        events.push('refresh-end')
+        return {
+          data: {
+            access_token: 'tok-1',
+            token_type: 'bearer',
+            expires_in: 900,
+            user: SAMPLE_USER,
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      if (config.url === '/api/v1/auth/logout') {
+        events.push('logout-http')
+        return { data: { status: 'logged_out' }, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+
+    const refreshPromise = powerpulseApi.refresh().catch((e) => e)
+    await waitFor(() => expect(events).toEqual(['refresh-start']))
+
+    // Calling logout immediately bumps epoch and queues behind the active Web Lock before sending POST /logout
+    const logoutPromise = powerpulseApi.logout()
+    expect(events).toEqual(['refresh-start'])
+
+    releaseFirst()
+    const [refreshOutcome] = await Promise.all([refreshPromise, logoutPromise])
+    expect(refreshOutcome).toBeInstanceOf(AuthCoordinationError)
+    expect((refreshOutcome as AuthCoordinationError).code).toBe('session_invalidated')
+    expect(events).toEqual(['refresh-start', 'refresh-end', 'logout-http'])
+    expect(getAccessToken()).toBeNull()
+
+    // Failing refresh releases the lock for subsequent callers
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        throw makeAxiosHttpError(500, { error: { code: 'server_err', message: 'Boom' } }, config)
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+    await expect(refreshSessionWithLock()).rejects.toThrow()
+    let acquiredAfterFailure = false
+    await withCrossTabRefreshLock(async () => {
+      acquiredAfterFailure = true
+    })
+    expect(acquiredAfterFailure).toBe(true)
+  })
+
+  it('fails closed on lock acquisition timeout and in unsupported Web Locks environments without running task', async () => {
+    // 1. Unsupported Web Locks environment -> fails closed, zero API calls, zero storage
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: undefined,
+    })
+    const adapterSpy = vi.fn()
+    apiClient.defaults.adapter = adapterSpy
+
+    await expect(refreshSessionWithLock()).rejects.toMatchObject({
+      name: 'AuthCoordinationError',
+      code: 'auth_lock_unsupported',
+    })
+    expect(adapterSpy).not.toHaveBeenCalled()
+    expect(window.localStorage.length).toBe(0)
+    expect(window.sessionStorage.length).toBe(0)
+
+    // 2. Lock timeout -> aborts wait cleanly and never executes task unlocked
+    installMockWebLocks()
+    let releaseHolder!: () => void
+    const holder = withCrossTabRefreshLock(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHolder = resolve
+        })
+    )
+    let waiterExecuted = false
+    await expect(
+      withCrossTabRefreshLock(
+        async () => {
+          waiterExecuted = true
+        },
+        { timeoutMs: 25 }
+      )
+    ).rejects.toMatchObject({
+      name: 'AuthCoordinationError',
+      code: 'auth_lock_timeout',
+    })
+    expect(waiterExecuted).toBe(false)
+    releaseHolder()
+    await holder
+  })
+
+  it('coordinates concurrent tabs so waiting tab uses newly rotated cookie without submitting stale cookie or sharing bearer tokens', async () => {
+    installMockWebLocks()
+    const postedBroadcasts: Array<{ type: string; epoch: number }> = []
+    globalThis.BroadcastChannel = class {
+      postMessage(msg: { type: string; epoch: number }) {
+        postedBroadcasts.push(msg)
+      }
+      close() {}
+    } as unknown as typeof BroadcastChannel
+
+    // Simulated shared browser HttpOnly cookie jar updated before response resolves
+    let sharedHttpCookie = 'refresh-cookie-1'
+    const submittedCookies: string[] = []
+    let releaseTab1!: () => void
+
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        const sent = sharedHttpCookie
+        submittedCookies.push(sent)
+        if (submittedCookies.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseTab1 = resolve
+          })
+          sharedHttpCookie = 'refresh-cookie-2'
+          return {
+            data: { access_token: 'jwt-tab-1', token_type: 'bearer', expires_in: 900, user: SAMPLE_USER },
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            config,
+          }
+        }
+        sharedHttpCookie = 'refresh-cookie-3'
+        return {
+          data: { access_token: 'jwt-tab-2', token_type: 'bearer', expires_in: 900, user: SAMPLE_USER },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+
+    // Tab 1 enters Web Lock first and sends refresh-cookie-1
+    const tab1Promise = refreshSessionWithLock()
+    await waitFor(() => expect(submittedCookies).toEqual(['refresh-cookie-1']))
+
+    // Tab 2 waits behind Web Lock (directly invoking cross-tab lock as a separate tab would)
+    let tab2Token: string | null = null
+    const tab2Promise = withCrossTabRefreshLock(async () => {
+      const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
+      tab2Token = data.access_token
+      return data
+    })
+
+    // Tab 2 must NOT have submitted the stale refresh-cookie-1 while Tab 1 is mid-rotation
+    expect(submittedCookies).toEqual(['refresh-cookie-1'])
+
+    releaseTab1()
+    const [tab1Data, tab2Data] = await Promise.all([tab1Promise, tab2Promise])
+
+    expect(tab1Data.access_token).toBe('jwt-tab-1')
+    expect(tab2Token).toBe('jwt-tab-2')
+    expect(tab2Data.access_token).toBe('jwt-tab-2')
+    // Crucially: Tab 2 submitted the newly rotated refresh-cookie-2, never stale refresh-cookie-1
+    expect(submittedCookies).toEqual(['refresh-cookie-1', 'refresh-cookie-2'])
+    // Non-secret broadcast never includes bearer tokens or cookies
+    expect(JSON.stringify(postedBroadcasts)).not.toContain('jwt-tab-1')
+    expect(JSON.stringify(postedBroadcasts)).not.toContain('refresh-cookie')
+    expect(window.localStorage.length).toBe(0)
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('prevents a stale refresh response from overwriting a newer login session', async () => {
+    installMockWebLocks()
+    let resolveStaleRefresh!: (val: unknown) => void
+
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/api/v1/auth/refresh') {
+        const res = await new Promise((resolve) => {
+          resolveStaleRefresh = resolve
+        })
+        return { data: res, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      if (config.url === '/api/v1/auth/login') {
+        return {
+          data: {
+            access_token: 'newer-login-jwt',
+            token_type: 'bearer',
+            expires_in: 900,
+            user: { ...SAMPLE_USER, email: 'newer@powerpulse.local' },
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      throw new Error(`Unexpected URL: ${config.url}`)
+    }
+
+    let authCtx!: ReturnType<typeof useAuth>
+    function Harness() {
+      authCtx = useAuth()
+      return React.createElement('span', { 'data-testid': 'cur-email' }, authCtx.user?.email ?? 'none')
+    }
+
+    render(React.createElement(AuthProvider, null, React.createElement(Harness)))
+    await waitFor(() => expect(resolveStaleRefresh).toBeTypeOf('function'))
+
+    // User completes login while stale boot refresh is still pending
+    await act(async () => {
+      await authCtx.login({ email: 'newer@powerpulse.local', password: 'Password123' })
+    })
+    expect(getAccessToken()).toBe('newer-login-jwt')
+    expect(screen.getByTestId('cur-email')).toHaveTextContent('newer@powerpulse.local')
+
+    // Stale refresh finally resolves -> must NOT overwrite newer login token or user
+    await act(async () => {
+      resolveStaleRefresh({
+        access_token: 'stale-boot-jwt',
+        token_type: 'bearer',
+        expires_in: 900,
+        user: { ...SAMPLE_USER, email: 'stale@powerpulse.local' },
+      })
+      await new Promise((r) => setTimeout(r, 0))
+    })
+
+    expect(getAccessToken()).toBe('newer-login-jwt')
+    expect(screen.getByTestId('cur-email')).toHaveTextContent('newer@powerpulse.local')
   })
 })

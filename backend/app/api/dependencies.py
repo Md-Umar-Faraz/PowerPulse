@@ -1,7 +1,7 @@
 """FastAPI dependency injection helpers for auth, ML registry, rate limiting, and CSRF."""
 
 import uuid
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from fastapi import Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -80,27 +80,56 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def _normalize_origin(raw: str, *, allow_path: bool = False) -> str | None:
+    """Canonicalize an origin (scheme + lowercased host + optional port)."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if not allow_path and (
+        parsed.path not in {"", "/"} or parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned
+    ):
+        return None
+
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port_part = f":{port}" if port is not None else ""
+    return f"{scheme}://{host}{port_part}"
+
+
 def verify_csrf_origin(
     request: Request,
     settings: Settings = Depends(get_app_settings),
 ) -> None:
-    """Validate Origin / Referer for cookie-authenticated state-changing auth requests."""
-    allowed_origins = set(settings.CSRF_TRUSTED_ORIGINS or settings.CORS_ORIGINS)
-    normalized_allowed = {o.rstrip("/") for o in allowed_origins}
+    """Validate normalized Origin / Referer for cookie-authenticated auth requests."""
+    raw_allowed = settings.CSRF_TRUSTED_ORIGINS or settings.CORS_ORIGINS
+    normalized_allowed = {
+        norm for raw in raw_allowed if (norm := _normalize_origin(raw, allow_path=False)) is not None
+    }
 
     origin = request.headers.get("origin")
     referer = request.headers.get("referer")
 
     candidate_origin: str | None = None
     if origin is not None:
-        candidate_origin = origin.strip().rstrip("/")
-        if not candidate_origin:
-            raise CsrfError("Empty Origin header rejected.")
+        candidate_origin = _normalize_origin(origin, allow_path=False)
+        if candidate_origin is None:
+            raise CsrfError("Malformed or empty Origin header rejected.")
     elif referer is not None:
-        parsed = urlparse(referer.strip())
-        if not (parsed.scheme and parsed.netloc):
+        candidate_origin = _normalize_origin(referer, allow_path=True)
+        if candidate_origin is None:
             raise CsrfError("Malformed Referer header rejected.")
-        candidate_origin = f"{parsed.scheme}://{parsed.netloc}"
 
     if candidate_origin is None:
         if settings.ENVIRONMENT == "production":

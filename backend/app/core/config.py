@@ -145,7 +145,64 @@ class Settings(BaseSettings):
                 raise ValueError("HTTPS_ENABLED must be True when ENVIRONMENT is 'production'.")
             if "TRUSTED_PROXY_CIDRS" not in self.model_fields_set:
                 raise ValueError("TRUSTED_PROXY_CIDRS must be explicitly set in production.")
+            self._validate_production_origins(self.CORS_ORIGINS, "CORS_ORIGINS")
+            self._validate_production_origins(self.CSRF_TRUSTED_ORIGINS, "CSRF_TRUSTED_ORIGINS")
+            self._validate_production_hosts(self.ALLOWED_HOSTS)
         return self
+
+    @staticmethod
+    def _validate_production_origins(origins: list[str], field_name: str) -> None:
+        if not origins:
+            raise ValueError(
+                f"{field_name} must contain at least one explicit HTTPS origin in production."
+            )
+        for raw in origins:
+            candidate = raw.strip() if isinstance(raw, str) else ""
+            if not candidate or "*" in candidate:
+                raise ValueError(
+                    f"Wildcard or empty entries are not allowed in {field_name} in production."
+                )
+            if "?" in candidate or "#" in candidate:
+                raise ValueError(
+                    f"Entries in {field_name} must not contain query parameters or fragments."
+                )
+            parsed = urlsplit(candidate)
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError(
+                    f"Entries in {field_name} must not embed credentials."
+                )
+            if parsed.scheme.lower() != "https" or not parsed.hostname:
+                raise ValueError(
+                    f"All {field_name} entries must use https:// with a valid host in production."
+                )
+            if parsed.path not in {"", "/"}:
+                raise ValueError(
+                    f"Entries in {field_name} must be origin-only URLs without a path."
+                )
+            try:
+                _ = parsed.port
+            except ValueError as exc:
+                raise ValueError(f"Invalid port in {field_name} entry.") from exc
+
+    @staticmethod
+    def _validate_production_hosts(hosts: list[str]) -> None:
+        if not hosts:
+            raise ValueError("ALLOWED_HOSTS must contain at least one explicit host in production.")
+        for raw in hosts:
+            host = raw.strip() if isinstance(raw, str) else ""
+            if (
+                not host
+                or "*" in host
+                or "://" in host
+                or "/" in host
+                or "?" in host
+                or "#" in host
+                or "@" in host
+                or any(ch.isspace() for ch in host)
+            ):
+                raise ValueError(
+                    "ALLOWED_HOSTS must contain explicit non-wildcard hostnames in production."
+                )
 
 
 @lru_cache(maxsize=1)

@@ -1,4 +1,10 @@
-import { apiClient, extractApiError } from './client'
+import {
+  apiClient,
+  completeAuthenticatedSession,
+  extractApiError,
+  logoutSessionWithLock,
+  refreshSessionWithLock,
+} from './client'
 import type {
   AuthTokenResponse,
   ConsumptionListResponse,
@@ -36,6 +42,7 @@ export const powerpulseApi = {
   async register(payload: RegisterRequest): Promise<AuthTokenResponse> {
     try {
       const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/register', payload)
+      completeAuthenticatedSession(data.access_token)
       return data
     } catch (err) {
       throw extractApiError(err)
@@ -45,6 +52,7 @@ export const powerpulseApi = {
   async login(payload: LoginRequest): Promise<AuthTokenResponse> {
     try {
       const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/login', payload)
+      completeAuthenticatedSession(data.access_token)
       return data
     } catch (err) {
       throw extractApiError(err)
@@ -53,8 +61,7 @@ export const powerpulseApi = {
 
   async refresh(): Promise<AuthTokenResponse> {
     try {
-      const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
-      return data
+      return await refreshSessionWithLock()
     } catch (err) {
       throw extractApiError(err)
     }
@@ -62,7 +69,7 @@ export const powerpulseApi = {
 
   async logout(): Promise<void> {
     try {
-      await apiClient.post('/api/v1/auth/logout')
+      await logoutSessionWithLock()
     } catch (err) {
       throw extractApiError(err)
     }

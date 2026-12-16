@@ -1,6 +1,7 @@
 """Authentication endpoints: register, login, refresh rotation, logout, and current user."""
 
 from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
@@ -106,9 +107,20 @@ def refresh(
     raw_cookie = request.cookies.get(settings.REFRESH_COOKIE_NAME)
     try:
         token_resp, new_raw_refresh = rotate_refresh_session(db, raw_cookie, settings)
-    except AuthenticationError:
-        _clear_refresh_cookie(response, settings)
-        raise
+    except AuthenticationError as exc:
+        err_response = JSONResponse(
+            status_code=exc.status_code,
+            headers={"WWW-Authenticate": "Bearer"},
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                }
+            },
+        )
+        _clear_refresh_cookie(err_response, settings)
+        return err_response
 
     _set_refresh_cookie(response, new_raw_refresh, settings)
     return token_resp

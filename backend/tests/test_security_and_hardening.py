@@ -314,12 +314,18 @@ def test_csrf_origin_validation_on_cookie_endpoints(seeded_engine) -> None:
 
 def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TRUSTED_PROXY_CIDRS", raising=False)
+    prod_base = dict(
+        CORS_ORIGINS=["https://app.powerpulse.example"],
+        CSRF_TRUSTED_ORIGINS=["https://app.powerpulse.example"],
+        ALLOWED_HOSTS=["api.powerpulse.example", "127.0.0.1"],
+    )
     with pytest.raises(ValueError, match="COOKIE_SECURE"):
         _make_settings(
             ENVIRONMENT="production",
             COOKIE_SECURE=False,
             HTTPS_ENABLED=True,
             TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+            **prod_base,
         )
 
     with pytest.raises(ValueError, match="HTTPS_ENABLED"):
@@ -328,18 +334,19 @@ def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.Monkey
             COOKIE_SECURE=True,
             HTTPS_ENABLED=False,
             TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+            **prod_base,
         )
 
     with pytest.raises(ValueError, match="COOKIE_SECURE"):
         _make_settings(ENVIRONMENT="development", COOKIE_SAMESITE="none", COOKIE_SECURE=False)
 
     with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
-        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True)
+        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True, **prod_base)
 
     # Empty string injected by Compose `${TRUSTED_PROXY_CIDRS:-}` when omitted must fail in production
     monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
     with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
-        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True)
+        _make_settings(ENVIRONMENT="production", COOKIE_SECURE=True, HTTPS_ENABLED=True, **prod_base)
 
     # Empty string in development falls back cleanly to loopback-only default
     dev_empty_env = _make_settings(ENVIRONMENT="development")
@@ -352,6 +359,7 @@ def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.Monkey
             COOKIE_SECURE=True,
             HTTPS_ENABLED=True,
             TRUSTED_PROXY_CIDRS=[],
+            **prod_base,
         )
 
     for bad_prod_cidrs in (["0.0.0.0/0"], ["::/0"], ["not-a-cidr"]):
@@ -361,6 +369,7 @@ def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.Monkey
                 COOKIE_SECURE=True,
                 HTTPS_ENABLED=True,
                 TRUSTED_PROXY_CIDRS=bad_prod_cidrs,
+                **prod_base,
             )
 
     with pytest.raises(ValueError, match="TRUSTED_PROXY_CIDRS"):
@@ -377,6 +386,7 @@ def test_production_requires_https_and_secure_cookies(monkeypatch: pytest.Monkey
         COOKIE_SECURE=True,
         HTTPS_ENABLED=True,
         TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128", "172.21.0.0/16"],
+        **prod_base,
     )
     assert valid_prod.COOKIE_SECURE is True
     assert valid_prod.HTTPS_ENABLED is True
@@ -419,6 +429,9 @@ def test_security_headers_trusted_host_cors_and_prod_docs_toggle(seeded_engine) 
         COOKIE_SECURE=True,
         HTTPS_ENABLED=True,
         TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+        CORS_ORIGINS=["https://app.powerpulse.example"],
+        CSRF_TRUSTED_ORIGINS=["https://app.powerpulse.example"],
+        ALLOWED_HOSTS=["powerpulse.example", "testserver", "127.0.0.1"],
         RATE_LIMIT_ENABLED=False,
     )
     prod_app = create_app(settings=prod_settings, db_engine=seeded_engine)
