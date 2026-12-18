@@ -1,325 +1,342 @@
 # PowerPulse — Household Energy Analytics & 24-Hour Forecasting Platform
 
-> **Historical Dataset Notice:** PowerPulse operates on archived hourly electricity measurements from the **UCI Household Electric Power Consumption dataset covering `2006-12-16` to `2010-11-26`** (34,589 hourly observations). Displayed consumption values and generated forecasts reflect historical household measurements, **not** live smart-meter telemetry.
+PowerPulse is a full-stack machine learning forecasting and energy analytics platform that serves **48 horizon-specific scikit-learn models** (`GradientBoosting` and `RandomForest` across horizons `1h`–`24h`) behind a FastAPI REST API, PostgreSQL 16 persistence, Argon2id + rotating refresh-cookie authentication, and a responsive React + TypeScript dashboard.
 
-PowerPulse is a full-stack machine learning forecasting and analytics application that serves pre-trained 24-horizon `GradientBoosting` and `RandomForest` models alongside PostgreSQL persistence, Argon2id + JWT authentication, and a React + TypeScript dashboard behind Nginx.
+> **Historical Dataset Scope:** PowerPulse operates on archived hourly electricity measurements derived from the **UCI Individual Household Electric Power Consumption dataset covering `2006-12-16` to `2010-11-26`** (`34,589` hourly intervals). Displayed consumption and forecast predictions reflect historical household data rather than live smart-meter telemetry.
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" alt="PowerPulse Overview dashboard displaying latest 1.164 kWh KPI, 168h window total 193.2 kWh, GradientBoosting model selection, and 168-hour historical consumption chart" width="860" />
+</p>
+<p align="center">
+  <em>PowerPulse Overview Dashboard — KPI summary, 168-hour historical consumption curve, and active model status.</em>
+</p>
 
 ---
 
-## 1. Architecture
+## Documentation Index
+
+- **[System Architecture](docs/ARCHITECTURE.md)** — Production Caddy/Nginx/FastAPI topology, multi-tab auth concurrency, proxy IP resolution, 7-table schema, and frontend code splitting.
+- **[ML Methodology & Evaluation](docs/ML_METHODOLOGY.md)** — Minute-to-hourly aggregation, `90%` coverage gate, chronological splits, 19-feature design, direct 24-horizon architecture, and baseline comparisons.
+- **[Backend API Reference](docs/API_REFERENCE.md)** — Complete specification of all `16` HTTP endpoints, RBAC rules, CSRF validation, rate limits, and error envelopes.
+- **[Deployment & Operations Guide](docs/DEPLOYMENT.md)** — `.env` setup, Docker vs. host overrides, `.joblib` archive provisioning, Caddy TLS, Alembic migrations, admin bootstrap, and Render prep.
+- **[PostgreSQL Backup & Restore](docs/BACKUP_RESTORE.md)** — Timestamped `pg_dump -Fc` workflows, isolated restore verification, and retention guidelines.
+
+---
+
+## 1. Problem Statement & Engineering Objectives
+
+Multi-step household electricity forecasting suffers from error compounding when single-step models recursively feed predictions back as future lags, and production ML web apps frequently break under feature skew (timezone mismatches, gap-corrupted lag windows), unguarded memory usage (`~770 MB` RandomForest ensembles), or weak token-refresh concurrency.
+
+PowerPulse addresses these challenges with five core engineering objectives:
+
+1. **Zero-Leakage Direct Forecasting:** Train 24 independent horizon models (`1h`–`24h`) per family on strict chronological splits (`70% / 15% / 15%`) with exact train/serving feature parity over contiguous naive timestamps (`TIMESTAMP WITHOUT TIME ZONE`).
+2. **Memory-Bounded Inference:** Preload lightweight `GradientBoosting` models (`~9.8 MB` total) at startup while serving larger `RandomForest` artifacts (`~769.5 MB` total) via a thread-safe bounded LRU cache (`RF_CACHE_MAX_SIZE=3`).
+3. **Production-Grade Auth & Security:** Combine in-memory JWT access tokens, SHA-256 hashed rotating `HttpOnly` refresh cookies with family replay revocation, Web Locks cross-tab refresh coordination, CSRF `Origin`/`Referer` enforcement, RBAC, and trusted-proxy rate limiting.
+4. **Full-Stack Observability & Testing:** Validate ML parity, API contracts, transactional rollbacks, accessibility, and multi-tab auth concurrency across backend `pytest`, frontend `Vitest`, and real-browser QA.
+5. **Accessible, Responsive UX:** Deliver code-split charts, pagination, and spreadsheet-safe CSV exports across desktop and `360px` mobile viewports.
+
+---
+
+## 2. Key Features & User Workflows
+
+- **Public Energy Analytics (`/`, `/consumption`, `/models`):**
+  - **Overview:** Latest observation KPI (`1.164 kWh` at `2010-11-26 20:00`), 168-hour window totals/averages, selected default model indicator, and recent 7-day trend chart.
+  - **Consumption Analytics:** Naive-timestamp date filtering, configurable page sizes (`48`–`720` hours), pagination, explicit `<90%` invalid-interval visibility toggle, and formula-injection-safe CSV export.
+  - **Model Performance:** Interactive comparison of `GradientBoosting`, `RandomForest`, and `SeasonalNaive` across all 24 horizons (`Test MAE`, `Test RMSE`, `Validation MAE`, `Peak Hours MAE`), hyperparameter tags, and model-family filtering.
+- **Authenticated 24h Forecasting & History (`/forecast`, `/history`):**
+  - Run `auto` (selected default), `GradientBoosting`, or `RandomForest` 24-hour forecasts from curated presets or custom naive origins (`168h` contiguous history validated live).
+  - Persist runs and 24 hourly forecast points atomically to PostgreSQL, filter personal/seeded history by model, preserve selected run in URL (`?run=<uuid>`), and export runs to CSV.
+- **RBAC User Administration (`/admin/users`):**
+  - Monitor live `/health/ready` database and ML cache readiness, paginate accounts, toggle `user`/`admin` roles, activate/deactivate accounts (with confirmation guard and active-session revocation), and enforce self-protection against admin self-demotion/deactivation.
+
+---
+
+## 3. Application Screenshots
+
+All screenshots below were captured from the running containerized PowerPulse application (`http://localhost:3000`).
+
+### 24-Hour Energy Forecast (Actual Model Predictions)
+
+Authenticated users run 24-horizon (`T+1h` through `T+24h`) predictions from historical origins and persist every forecast run to PostgreSQL. The capture below demonstrates actual **`GradientBoosting`** model inference from origin `2010-11-26 20:00` (`33.43 kWh` predicted total, `2.429 kWh` peak at `23h`, `120.5 ms` inference time, and CSV export):
+
+<img src="docs/screenshots/forecast.png" alt="PowerPulse 24-Hour Energy Forecast page showing a generated GradientBoosting forecast curve, 33.43 kWh total prediction, 2.429 kWh peak at 23h, and hourly breakdown table" width="840" />
+
+### Consumption Analytics
+
+Filter archived hourly observations across naive dataset timestamps, inspect interval minute coverage (`>= 90%` validity threshold), toggle invalid hours, paginate results, and export CSV files safely:
+
+<img src="docs/screenshots/consumption.png" alt="PowerPulse Consumption Analytics page showing date filters, 168-hour trend chart, CSV export button, and hourly observations table" width="840" />
+
+### Model Performance & Evaluation
+
+Compare **`GradientBoosting`** (`0.4144` Test MAE, selected by lowest validation MAE `0.4866`) against **`RandomForest`** (`0.4219` Test MAE) and the **`SeasonalNaive`** baseline across all 24 horizons:
+
+<img src="docs/screenshots/models.png" alt="PowerPulse Model Performance page showing GradientBoosting and RandomForest metric cards, hyperparameter badges, and 1h to 24h MAE comparison chart" width="840" />
+
+### Responsive Mobile Layout (`390x844`)
+
+Full responsive support down to narrow mobile viewports (`360px`–`390px`), featuring accessible drawer navigation, stacked KPI cards, unclipped chart axes, and horizontally contained data tables:
+
+<img src="docs/screenshots/mobile.png" alt="PowerPulse mobile responsive Overview screen at 390x844 showing hamburger navigation button, historical dataset banner, and stacked KPI cards" width="300" />
+
+---
+
+## 4. System Architecture
+
+PowerPulse decouples static frontend delivery, API/ML inference, and relational persistence behind a reverse-proxy boundary so browser authentication stays strictly **same-origin**:
 
 ```text
-Production (docker-compose.yml + docker-compose.prod.yml):
-Browser (HTTPS :443 / HTTP :80 -> 308 redirect)
-  └── Caddy (powerpulse-caddy, TLS termination & ACME, ports 80/443)
-        │  Persistent volumes: caddy_data, caddy_config
-        ▼  Internal Docker network: powerpulse_net
-      Nginx (powerpulse-frontend, internal :80)
-        ├── Static Vite SPA assets (/usr/share/nginx/html)
-        └── Reverse proxy (/api/*, /health/*) ──► FastAPI (powerpulse-backend, internal :8000)
-                                                    ├── ML Registry: 24 GradientBoosting (preloaded)
-                                                    │                + 24 RandomForest (bounded LRU cache)
-                                                    ├── Alembic + SQLAlchemy 2.0
-                                                    └── PostgreSQL 16 (powerpulse-db, internal :5432)
-                                                          └── Persistent volume: powerpulse_pgdata
+Browser ──(HTTPS :443 via Caddy in prod | HTTP :3000 in dev)──► Nginx (powerpulse-frontend)
+                                                                  ├── Static React SPA (/assets/*, /)
+                                                                  └── Proxy (/api/*, /health/*)
+                                                                        │
+                                                                        ▼
+                                                                  FastAPI (powerpulse-backend :8000)
+                                                                    ├── ModelRegistry (24 GB preloaded + 24 RF LRU)
+                                                                    ├── Auth, RBAC, CSRF, Sliding-Window Rate Limit
+                                                                    └── PostgreSQL 16 (powerpulse-db :5432, pgdata)
 ```
 
-### Repository Layout
-- `backend/` — FastAPI API (`/api/v1/*`, `/health/*`), Alembic migrations, Argon2id/JWT auth, RBAC, sliding-window rate limiter, ML feature builder & registry.
-- `frontend/` — React 18, TypeScript, Vite, Tailwind CSS, React Router, Recharts dashboard (`Overview`, `Consumption Analytics`, `Energy Forecast`, `Model Performance`, `Forecast History`, `Admin Users`, `Login`, `Register`).
-- `ml/` — Stabilized preprocessing, feature engineering, baseline, training, evaluation, and prediction scripts plus `48` read-only `.joblib` model artifacts in `ml/models/`.
-- `data/processed/` — Processed historical dataset (`hourly_energy.csv`), evaluation summaries (`model_comparison.csv`, `evaluation_report.json`, `split_metadata.json`), and validated reference forecast (`forecast_24h.csv`).
-- `caddy/` — Production Caddyfile (`caddy/Caddyfile`) for HTTPS/TLS termination and automatic HTTP-to-HTTPS redirect.
-- `config/` — Environment templates (`config/.env.example`, `config/.env.prod.example`).
-- `docker-compose.yml`, `docker-compose.prod.yml`, `docker-compose.dev.yml` — Shared base services, Caddy TLS production overlay, and host-exposed development overlay.
+For request-lifecycle details, security header ownership, multi-tab Web Locks session synchronization, and two-hop proxy trust (`Caddy -> Nginx -> FastAPI`), see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## 2. Prerequisites
+## 5. Technology Stack
 
-- **Docker Engine / Docker Desktop** with **Docker Compose v2+**
-- **For local non-Docker development:**
-  - **Python 3.13** (`3.13.14` recommended; serialized `.joblib` models require `scikit-learn==1.9.1`, `numpy==2.5.4`, `pandas==3.1.0`, `joblib==1.5.3`)
-  - **Node.js 22+** and `npm`
-  - **PostgreSQL 16** (or SQLite for unit tests without `TEST_DATABASE_URL`)
-
-### ML Model Artifacts (`.joblib` Provisioning on Fresh Clones / Servers)
-- The **48 serialized `.joblib` model binaries** (`24` `GradientBoosting` + `24` `RandomForest` horizons, ~780 MB total) in `ml/models/` are **intentionally excluded from Git** (`.gitignore`), while their **48 `*_meta.json` metadata files are tracked** in Git.
-- Any **fresh `git clone` or new deployment server** must receive all 48 `.joblib` files out-of-band (for example via secure file transfer or release artifact storage) into `ml/models/` before starting the stack.
-- During startup, the FastAPI backend runs `ModelRegistry.validate_all_artifacts()` and **fails startup** if any of the 48 `.joblib` files or metadata files are missing.
-- **Do not retrain or regenerate** existing model artifacts as part of deployment or cleanup; preserve the validated `.joblib` binaries.
-
-Verify all 48 model binaries and 48 metadata files are present before startup:
-```bash
-# Linux / macOS
-ls -1 ml/models/*.joblib | wc -l      # Expected: 48
-ls -1 ml/models/*_meta.json | wc -l  # Expected: 48
-```
-```powershell
-# Windows PowerShell
-(Get-ChildItem ml/models -Filter *.joblib).Count      # Expected: 48
-(Get-ChildItem ml/models -Filter *_meta.json).Count   # Expected: 48
-```
-
-#### Reproducible Model Archive & Docker Build-Time Provisioning
-- **Current Status:** Model packaging (`ml/package_models.py`) is implemented locally only. The archive has **not yet been published** as a GitHub Release or external artifact, **no Render services or database have been provisioned**, and **Render deployment is not yet ready or performed**.
-- To package all 96 artifacts (`48` `.joblib` + `48` `*_meta.json`) into a reproducible archive (`dist/ml-models-v1.tar.gz`) with SHA-256 and manifest:
-  ```bash
-  python ml/package_models.py
-  ```
-- **Local Docker Compose (`Path A`):** Leave `MODEL_ARCHIVE_URL` and `MODEL_ARCHIVE_SHA256` unset; `backend/Dockerfile` keeps `/app/ml/models` as a mountpoint for `./ml/models:/app/ml/models:ro` without requiring internet access.
-- **Remote Cloud / Render Build (`Path B`):** Pass both `--build-arg MODEL_ARCHIVE_URL=<https-url>` and `--build-arg MODEL_ARCHIVE_SHA256=<64-hex-sha256>`. `backend/Dockerfile` enforces HTTPS by default, verifies SHA-256 and a `512 MiB` max download size before extraction, extracts all 96 files into `/app/ml/models`, and fails the build if any artifact is missing or mismatched.
-- **Security Warning:** **Never** pass pre-signed URLs, access tokens, or credentials through Docker build arguments (`MODEL_ARCHIVE_URL`), because Docker image history may expose the expanded `RUN` command. (For local test-server verification only, `ALLOW_INSECURE_HTTP=true` restricts `http://` to loopback/local test hosts and is never for production.)
-
-#### Backend Memory & Render Sizing Recommendations
-`RF_CACHE_MAX_SIZE` remains configurable (default `3`, single Uvicorn worker `--workers 1`):
-- **512 MB:** Not recommended for the complete `GradientBoosting` + `RandomForest` workload (24-horizon `RandomForest` inference with `RF_CACHE_MAX_SIZE=3` reaches ~383 MiB RSS in isolation before Uvicorn/DB/request overhead).
-- **1 GB:** Cautious minimum candidate for `GradientBoosting`-focused deployment, pending validation.
-- **2 GB:** Preferred candidate for `GradientBoosting` and `RandomForest` together.
-
----
-
-## 3. Environment Setup
-
-Copy the appropriate template to `.env` in the repository root (`.env` is gitignored — never commit secrets):
-
-- **Development / local Docker:**
-  ```bash
-  cp config/.env.example .env
-  ```
-- **Production deployment:**
-  ```bash
-  cp config/.env.prod.example .env
-  ```
-  Then set strong, unique values for `POSTGRES_PASSWORD`, matching `DATABASE_URL`, and `JWT_SECRET_KEY`, and configure `CORS_ORIGINS`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, and `TRUSTED_PROXY_CIDRS` for your real domain and edge proxy.
-
-### Trusted Proxy CIDR Configuration (`TRUSTED_PROXY_CIDRS`)
-- Inside Python defaults (`backend/app/core/config.py`), `TRUSTED_PROXY_CIDRS` defaults strictly to loopback (`["127.0.0.1/32", "::1/128"]`), and wildcard `/0` ranges (`0.0.0.0/0`, `::/0`) are rejected at startup.
-- `get_trusted_client_ip()` only reads `X-Real-IP` / `X-Forwarded-For` when the immediate peer IP belongs to `TRUSTED_PROXY_CIDRS`. Untrusted clients cannot spoof forwarding headers to bypass rate limits.
-- **In `config/.env.prod.example`:** `TRUSTED_PROXY_CIDRS` defaults to `["127.0.0.1/32", "::1/128"]`. Before deploying behind Docker Caddy/Nginx or an external TLS reverse proxy, inspect the **exact proxy container IP addresses** (excluding the Docker bridge `.1` gateway and database containers) and configure **only** those `/32` proxy IPs (or verified platform proxy CIDRs):
-  ```bash
-  docker network inspect powerpulse_powerpulse_net --format "{{range .Containers}}{{.Name}}={{.IPv4Address}} {{end}}"
-  # Add only powerpulse-frontend (Nginx) and powerpulse-caddy IP/32 entries, e.g.:
-  # TRUSTED_PROXY_CIDRS=["127.0.0.1/32","::1/128","172.21.0.4/32","172.21.0.5/32"]
-  ```
-- Do **not** blindly trust `0.0.0.0/0`, overly broad private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), or even the whole Docker bridge `/16` subnet (which includes the `.1` Docker gateway and non-proxy containers). Caddy also explicitly overwrites `X-Forwarded-For` and `X-Real-IP` with `{remote_host}` and strips `CF-Connecting-IP`, `True-Client-IP`, and `Forwarded` so client-spoofed headers cannot traverse the edge. `docker-compose.yml` passes `TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}` without injecting a fallback, and `Settings` uses `env_ignore_empty=True` so an omitted or blank value fails startup when `ENVIRONMENT=production` (while falling back to loopback-only `["127.0.0.1/32","::1/128"]` in development, and `docker-compose.dev.yml` explicitly supplies that loopback default).
-
----
-
-## 4. Running with Docker Compose
-
-### Production TLS Stack (`docker-compose.yml` + `docker-compose.prod.yml`)
-In production:
-- **Only `powerpulse-caddy` is published to the host** on TCP ports **`80`** (HTTP -> HTTPS redirect + ACME HTTP-01 challenge) and **`443`** (HTTPS/TLS termination).
-- `powerpulse-frontend` (`:80`), `powerpulse-backend` (`:8000`), and `powerpulse-db` (`:5432`) are **internal only** on `powerpulse_net`.
-- **DNS & ACME prerequisites:** Before starting production, point `PUBLIC_DOMAIN` (`A`/`AAAA` DNS record) to the deployment host, ensure inbound firewall rules allow TCP `80` and `443`, and set `PUBLIC_DOMAIN` and `ACME_EMAIL` in `.env` (see `config/.env.prod.example`). Caddy automatically provisions and renews Let's Encrypt certificates and persists them in the `caddy_data` and `caddy_config` Docker volumes.
-- **HTTPS Authentication & Cookies:** `ENVIRONMENT=production` enforces `COOKIE_SECURE=true`, `HTTPS_ENABLED=true`, explicit `TRUSTED_PROXY_CIDRS`, `HttpOnly` + `SameSite=lax` refresh cookies, in-memory JWT access tokens, and HTTPS `Origin`/`Referer` CSRF validation for `/api/v1/auth/refresh` and `/api/v1/auth/logout`.
-
-Validate and start production:
-```bash
-docker run --rm -e PUBLIC_DOMAIN=your-domain.example -e ACME_EMAIL=ops@your-domain.example \
-  -v "$(pwd)/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-  caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
-docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
-```
-
-#### Security Header Ownership (No Duplicates)
-| Layer | Headers Owned |
+| Layer | Technologies |
 |---|---|
-| **Caddy (`powerpulse-caddy`)** | `Strict-Transport-Security: max-age=31536000` (HTTPS only, without `includeSubDomains` until subdomains are verified), suppresses `Server` (`-Server`) |
-| **Nginx (`powerpulse-frontend`)** | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Content-Security-Policy` (strips duplicate backend security & HSTS headers on `/api/*` and `/health/*`) |
-| **FastAPI (`powerpulse-backend`)** | `Cache-Control: no-store` on `/api/v1/auth/*`, `X-Request-ID`, rate-limit headers (plus fallback security/HSTS headers when accessed directly in dev/Render without Caddy) |
-
-### Development Overlay Stack (`docker-compose.yml` + `docker-compose.dev.yml`)
-`docker-compose.dev.yml` does **not** require `PUBLIC_DOMAIN`, `ACME_EMAIL`, or TLS certificates. It enables uvicorn `--reload`, source bind-mounts (`./backend:/app/backend`), loopback `TRUSTED_PROXY_CIDRS`, and host-published ports (`frontend:3000`, `backend:8000`, `db:5432`):
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait
-```
-
-- Frontend: `http://localhost:3000`
-- Backend Swagger UI (dev overlay only): `http://localhost:8000/docs`
-- PostgreSQL (dev overlay only): `localhost:5432`
-
-### Render Deployment Preparation (Not Yet Provisioned)
-
-> **Status:** No Render services or database have been created, and no public deployment has occurred. Do **not** assume Static Site CDN rewrites act as an external reverse proxy.
-
-**Target Same-Origin Render Architecture:**
-1. **Frontend (`Nginx` Docker Web Service):** Receives public HTTPS traffic from Render's edge, serves the React SPA bundle (`VITE_API_BASE_URL=""`), and reverse-proxies `/api/*` and `/health/*` to FastAPI over Render private networking.
-2. **Backend (Private `FastAPI` Docker Service):** Unexposed publicly; runs single-worker Uvicorn (`--workers 1`) bound to `${PORT:-8000}` and connects to Render PostgreSQL via its **internal** connection URL.
-3. **Database (`Render PostgreSQL`):** Connected via internal URL (`postgres://` / `postgresql://` auto-normalized to `postgresql+psycopg://`).
-
-**Compatibility, Tier & Region Constraints:**
-- **Service Tiers:** Render Private Services (and inbound private-network routing between services) require a **paid Render tier** and are **not** supported on Free Web Services.
-- **Same-Region Requirement:** Frontend Nginx, Private FastAPI backend, and Render PostgreSQL must reside in the **exact same Render workspace and geographic region** for private networking.
-- **Browser Auth & Cookies:** Because Nginx serves both SPA assets and `/api/*`, browser requests stay **same-origin**, allowing `HttpOnly; Secure; SameSite=lax; Path=/api/v1/auth` refresh cookies without third-party cookie blocking.
-- **Parameterized Nginx & Seed Data Packaging:** [`frontend/nginx.conf.template`](frontend/nginx.conf.template) and [`frontend/Dockerfile`](frontend/Dockerfile) use `/etc/nginx/templates/default.conf.template` with `PORT` (default `80`) and `BACKEND_ORIGIN` (default `http://backend:8000`), preserving local Docker Compose while enabling Render dynamic `$PORT` and private upstream injection at runtime. [`backend/Dockerfile`](backend/Dockerfile) packages the 5 required `data/processed/` seed files (`~1.9 MB`, excluding `hourly_features.csv` and `data/raw/`) so fresh PostgreSQL databases can be seeded without host bind mounts.
-- **Host Header & Health Checks:** Backend `TrustedHostMiddleware` (`ALLOWED_HOSTS`, no wildcards in production) must explicitly allow the forwarded `Host` header plus `127.0.0.1` for local Docker `HEALTHCHECK` probes on `/health/ready`.
-- **Forwarded Headers & `TRUSTED_PROXY_CIDRS` (Pending Verification):** Render edge proxies (Cloudflare-backed) inject `CF-Connecting-IP`, `True-Client-IP`, and `X-Forwarded-For`, and Nginx adds a second hop. Keep `TRUSTED_PROXY_CIDRS` strictly configurable and verify real proxy headers/IP ranges against current Render documentation upon deployment rather than guessing CIDRs or trusting arbitrary headers.
-- **Required Production Backend Variables:** `ENVIRONMENT=production`, `DATABASE_URL`, `JWT_SECRET_KEY`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, `HTTPS_ENABLED=true`, `CORS_ORIGINS` (`https://...`, no `*`), `CSRF_TRUSTED_ORIGINS` (`https://...`, no `*`), `ALLOWED_HOSTS` (explicit hosts, no `*`), `TRUSTED_PROXY_CIDRS` (explicit non-wildcard CIDRs).
+| **Frontend** | React `18.3`, TypeScript `5.6`, Vite `6`, Tailwind CSS `3.4`, React Router `7`, Recharts `2.15`, Axios `1.7`, Lucide Icons |
+| **Backend API** | FastAPI `0.162`, Uvicorn `0.54`, Pydantic `2.14` / `pydantic-settings`, SQLAlchemy `2.0`, Alembic `1.20`, `psycopg 3.2` |
+| **Auth & Security** | `pwdlib[argon2]` (Argon2id), `PyJWT` (`HS256`), rotating `SHA-256` refresh tokens, CSRF origin validation, `TrustedHostMiddleware` |
+| **ML & Data** | Python `3.13`, `scikit-learn 1.9.1`, `pandas 3.1.0`, `numpy 2.5.4`, `scipy 1.18.1`, `joblib 1.5.3` |
+| **Database & Proxy** | PostgreSQL `16` (`alpine`), Nginx `1.27` (`alpine`), Caddy `2.9` (`alpine`, production TLS overlay) |
+| **Testing** | Backend `pytest 8.4` + `httpx` (`8` suites), Frontend `Vitest 2.1` + Testing Library (`11` suites, `72` tests), ML pipeline test scripts |
 
 ---
 
-## 5. Local Setup (Outside Docker)
+## 6. ML Dataset & Preprocessing
 
-### Backend
-```bash
-cd backend
-pip install -r requirements.txt
-# Ensure PostgreSQL is running and .env / config/.env has DATABASE_URL pointing to localhost:5432
-python -m alembic upgrade head
-python -m app.db.seed
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
+Raw measurements (`2,075,259` 1-minute rows from Sceaux, France) are aggregated by [`ml/preprocessing.py`](ml/preprocessing.py) into `34,589` hourly intervals spanning `2006-12-16 17:00:00` to `2010-11-26 21:00:00`:
 
-### Frontend
+- **Energy Conversion:** `Energy (kWh) = sum(Global_active_power_kW) / 60.0` over valid minutes in each hour.
+- **90% Coverage Threshold (`COVERAGE_THRESHOLD = 0.90`):** An hour is marked valid (`is_valid = True`) only when at least `54` of `60` minute readings exist (`34,143` valid hours; `446` invalid hours set to `energy_kwh = NaN` without imputation across gaps).
+- **Chronological Split (`70% / 15% / 15%`):**
+  - **Train:** `24,212` hours (`2006-12-16 17:00:00` – `2009-09-20 12:00:00`)
+  - **Validation:** `5,188` hours (`2009-09-20 13:00:00` – `2010-04-24 16:00:00`)
+  - **Test:** `5,189` hours (`2010-04-24 17:00:00` – `2010-11-26 21:00:00`)
+
+---
+
+## 7. Feature Engineering
+
+Every forecast origin $T$ is aligned onto an explicit contiguous 168-hour grid `[T - 167h .. T]` (`pd.date_range`) in [`ml/feature_engineering.py`](ml/feature_engineering.py) and [`backend/app/ml/feature_builder.py`](backend/app/ml/feature_builder.py). Missing or invalid hours inside `[T - 167h .. T]` fail fast (`HTTP 422`) rather than shifting lags across gaps.
+
+Each horizon $h \in \{1, \dots, 24\}$ uses **19 features** (`8` base historical + `11` horizon-specific calendar features for target $T + h$):
+
+- **Lag Features (4):** `lag_1h` ($T$), `lag_24h` ($T-23\text{h}$), `lag_48h` ($T-47\text{h}$), `lag_168h` ($T-167\text{h}$)
+- **Rolling Statistics (4):** `rolling_mean_24h`, `rolling_mean_168h`, `rolling_std_24h`, `rolling_std_168h` (`ddof=1`)
+- **Calendar & Cyclical Features (11 at $T + h$):** `hour_{h}h`, `day_of_week_{h}h`, `day_of_month_{h}h`, `month_{h}h`, `is_weekend_{h}h`, `hour_sin/cos_{h}h`, `dow_sin/cos_{h}h`, `month_sin/cos_{h}h`
+
+---
+
+## 8. 24-Horizon Direct Forecasting Methodology
+
+PowerPulse uses **24 direct horizon-specific models per family** (`48` model binaries combined: `24` `GradientBoostingRegressor` + `24` `RandomForestRegressor`, paired with `48` `*_meta.json` metadata files):
+
+- **Direct over Recursive:** Predicting each target hour $T + h$ directly eliminates multi-step feedback error compounding.
+- **Metadata Parity & Runtime Validation:** Each horizon checks feature column order against its `*_meta.json`, rejects non-finite (`NaN`/`inf` via `math.isfinite`) or negative (`< 0.0`) model outputs (`HTTP 503`), and persists all 24 points in a single ACID transaction.
+- **Model Hyperparameters:** `GradientBoosting` (`n_estimators=100`, `max_depth=5`, `learning_rate=0.1`, `min_samples_split=5`, `min_samples_leaf=2`); `RandomForest` (`n_estimators=100`, `max_depth=15`, `min_samples_split=5`, `min_samples_leaf=2`).
+
+Full mathematical details and per-horizon breakdowns are in [docs/ML_METHODOLOGY.md](docs/ML_METHODOLOGY.md).
+
+---
+
+## 9. Model Evaluation & Baseline Comparison
+
+Verified across all 24 horizons against the **`SeasonalNaive`** baseline (`T + h - 24`, same hour previous day) from [`data/processed/evaluation_report.json`](data/processed/evaluation_report.json) and [`data/processed/baseline_results.csv`](data/processed/baseline_results.csv):
+
+| Model | Val MAE | Val RMSE | Test MAE | Test RMSE | Peak Test MAE (`17:00–21:00`) | MAE Gain vs Baseline | RMSE Gain vs Baseline | Status |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **SeasonalNaive** (`T+h-24`) | 0.6638 | 0.9552 | 0.5107 | 0.7601 | — | — | — | Baseline |
+| **RandomForest** (24 models) | 0.4920 | 0.6789 | 0.4219 | 0.5822 | 0.4196 | +17.4% | +23.4% | Alternative |
+| **GradientBoosting** (24 models) | **0.4866** | **0.6635** | **0.4144** | **0.5718** | **0.4113** | **+18.8%** | **+24.8%** | **Selected** |
+
+*Selection rule: `Lowest overall validation MAE` (`0.4866` < `0.4920`). At horizon `1h`, `GradientBoosting` reaches `0.3279` Test MAE (`+36.1%` vs `SeasonalNaive` `0.5130`).*
+
+---
+
+## 10. Backend API Overview
+
+FastAPI serves **16 endpoints** (`2` health probes + `14` `/api/v1/*` endpoints) with normalized JSON error envelopes and sliding-window rate limiting (`5` register, `10` login, `30` refresh, `20` forecast per `60s`):
+
+| Group | Endpoints | Auth / Access |
+|---|---|---|
+| **Health** (2) | `GET /health/live`, `GET /health/ready` | Public (checks DB + 48 model/metadata files) |
+| **Auth** (5) | `POST /api/v1/auth/{register,login,refresh,logout}`, `GET /api/v1/auth/me` | Public / Refresh cookie + CSRF / Bearer JWT |
+| **Consumption** (2) | `GET /api/v1/consumption`, `GET /api/v1/consumption/latest` | Public |
+| **Forecasts** (3) | `POST /api/v1/forecast/generate`, `GET /api/v1/forecast`, `GET /api/v1/forecast/{forecast_run_id}` | Bearer JWT (owner or admin scoped) |
+| **Models** (2) | `GET /api/v1/models`, `GET /api/v1/models/evaluations` | Public |
+| **Admin** (2) | `GET /api/v1/admin/users`, `PATCH /api/v1/admin/users/{user_id}` | Bearer JWT (`admin` role only) |
+
+Full schemas, query limits, and status codes are documented in [docs/API_REFERENCE.md](docs/API_REFERENCE.md).
+
+---
+
+## 11. Database Schema & Authentication
+
+PostgreSQL 16 persists **7 Alembic-managed tables** ([`backend/app/db/models.py`](backend/app/db/models.py)):
+
+- **`users` & `refresh_tokens`:** Argon2id password hashes, `role IN ('user', 'admin')` (`register` enforces `'user'`), `SHA-256` rotating refresh tokens with `family_id` replay-attack revocation.
+- **`hourly_consumption`:** Naive `TIMESTAMP WITHOUT TIME ZONE` primary key, `coverage_pct`, `is_valid`, `data_split`, non-negative energy check.
+- **`model_evaluations` & `evaluation_summaries`:** 48 per-horizon rows + 2 family summaries with `split_metadata` (`JSONB`).
+- **`forecast_runs` & `forecast_points`:** Atomic forecast headers + 24 cascade-deleted prediction points (`predicted_energy_kwh >= 0.0`).
+
+---
+
+## 12. Quick-Start Installation (Local Setup Outside Docker)
+
+### Prerequisites
+- **Python `3.13`** (`3.13.14` recommended — `.joblib` models require `scikit-learn==1.9.1`, `numpy==2.5.4`, `pandas==3.1.0`, `joblib==1.5.3`)
+- **Node.js `22+`** and `npm`
+- **PostgreSQL `16`**
+- All **48 `.joblib`** files and **48 `*_meta.json`** files present in `ml/models/`
+
+### Backend (Python Virtual Environment)
+1. Copy `config/.env.example` to `.env` and update **host** settings:
+   - Set `DATABASE_URL=postgresql+psycopg://powerpulse:<YOUR_PASSWORD>@localhost:5432/powerpulse` (use `localhost`, not the Docker hostname `db`).
+   - Set `DATA_PROCESSED_DIR=data/processed` and `ML_MODELS_DIR=ml/models` (host paths rather than `/app/...`).
+   - Set a strong `JWT_SECRET_KEY`.
+2. Create a virtual environment, install dependencies, migrate, seed, and start Uvicorn:
+   ```bash
+   python -m venv .venv
+   # Linux / macOS: source .venv/bin/activate
+   # Windows PowerShell: .venv\Scripts\Activate.ps1
+   pip install -r backend/requirements.txt
+
+   # From repo root so ./.env is loaded (with .venv active):
+   python -m alembic -c backend/alembic.ini upgrade head
+
+   # Run the idempotent seeder and bootstrap admin from repo root (loads ./.env & data/processed):
+   # Linux / macOS:
+   PYTHONPATH=backend python -m app.db.seed
+   PYTHONPATH=backend python -m app.db.create_admin --email admin@example.com --full-name "System Admin"
+   # Windows PowerShell:
+   # $env:PYTHONPATH="backend"; python -m app.db.seed
+   # $env:PYTHONPATH="backend"; python -m app.db.create_admin --email admin@example.com --full-name "System Admin"
+
+   python -m uvicorn --app-dir backend app.main:app --host 127.0.0.1 --port 8000 --reload
+   ```
+
+### Frontend (Standalone Vite Dev Server)
+Standalone Vite reads [`frontend/.env.development`](frontend/.env.development) (`VITE_API_BASE_URL=http://localhost:8000`), which pairs with the backend's dev CORS allowlist (`http://localhost:5173`):
+
 ```bash
 cd frontend
 npm ci
 npm run dev
 ```
 
+Open `http://localhost:5173` (API docs at `http://localhost:8000/docs`).
+
 ---
 
-## 6. Database Migrations, Seeding & Admin Setup
+## 13. Docker Setup & ML Artifact Provisioning
 
-### Alembic Migrations
-`backend/alembic.ini` uses `%(here)s`-anchored paths (`script_location = %(here)s/alembic`, `prepend_sys_path = %(here)s`), so Alembic commands run reliably from the repository root, `backend/`, or `/app` inside the Docker container:
-
-```bash
-# Inside running Docker backend container (WORKDIR /app)
-docker compose exec -T backend alembic -c /app/backend/alembic.ini current
-docker compose exec -T backend alembic -c /app/backend/alembic.ini heads
-docker compose exec -T backend alembic -c /app/backend/alembic.ini check
-
-# Apply pending migrations without dropping or resetting data
-docker compose exec -T backend alembic -c /app/backend/alembic.ini upgrade head
-```
-
-### Idempotent Database Seeding
-The backend never auto-seeds on startup. Run the idempotent CLI seeder explicitly:
-
-```bash
-docker compose exec backend python -m app.db.seed
-# Force re-upsert historical consumption and replace seeded baseline forecast if needed:
-# docker compose exec backend python -m app.db.seed --force
-```
-
-This populates `hourly_consumption` (`34,589` rows), `model_evaluations` (`48` rows), `evaluation_summaries` (`2` rows), and `1` seeded baseline `forecast_runs` (`24` `forecast_points`).
-
-### Authentication & Administrator Bootstrap
-- Registration (`POST /api/v1/auth/register`) always assigns the `user` role; self-elevation to `admin` is rejected.
-- Passwords are hashed with **Argon2id**. Access tokens are short-lived JWTs (`15` min default); refresh tokens are single-use rotating tokens stored hashed (`SHA-256`) in `refresh_tokens` and delivered via `HttpOnly`, `SameSite` cookies with CSRF `Origin`/`Referer` validation.
-- Bootstrap the initial administrator interactively (recommended so passwords never appear in shell history):
+### ML Artifact Provisioning (Important for Fresh Clones)
+- The **48 `.joblib` binaries** (`779.25 MiB` / `817,104,168` bytes uncompressed: `~9.8 MB` GradientBoosting + `~769.5 MB` RandomForest) in `ml/models/` are excluded from Git (`.gitignore`), while all **48 `*_meta.json`** files are tracked.
+- FastAPI validates all 96 files at startup (`ModelRegistry.validate_all_artifacts()`) and **refuses to start** if any binary or metadata file is missing.
+- Verify artifacts locally:
   ```bash
-  docker compose exec backend python -m app.db.create_admin --email admin@example.com --full-name "System Admin"
+  # Bash:       ls -1 ml/models/*.joblib | wc -l && ls -1 ml/models/*_meta.json | wc -l   # Expected: 48, 48
+  # PowerShell: (Get-ChildItem ml/models -Filter *.joblib).Count; (Get-ChildItem ml/models -Filter *_meta.json).Count
   ```
-  Or provide the password via a named environment variable (`--password-env ADMIN_PASSWORD`).
+- **Archive & Remote Build Support:** `python ml/package_models.py` builds a deterministic compressed archive (`dist/ml-models-v1.tar.gz`, `~256 MiB` / `268,887,419` bytes — well below the `512 MiB` ceiling in [`backend/scripts/fetch_models.py`](backend/scripts/fetch_models.py)). Local Compose (`Path A`) bind-mounts `./ml/models`; remote Docker builds (`Path B`) accept `MODEL_ARCHIVE_URL` (HTTPS) + `MODEL_ARCHIVE_SHA256`.
+
+### Run the Full Stack with Docker Compose (Development Overlay)
+1. Copy `config/.env.example` to `.env` (keep `DATABASE_URL=...@db:5432/powerpulse` for Docker networking and set `POSTGRES_PASSWORD` + `JWT_SECRET_KEY`).
+2. Start services, run migrations, seed data, and optionally bootstrap an admin:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait
+   docker compose exec -T backend alembic -c /app/backend/alembic.ini upgrade head
+   docker compose exec backend python -m app.db.seed
+   docker compose exec backend python -m app.db.create_admin --email admin@example.com --full-name "System Admin"
+   ```
+   - **Dashboard (Nginx SPA + `/api` proxy):** `http://localhost:3000`
+   - **Backend Swagger UI:** `http://localhost:8000/docs`
+
+For production Caddy TLS deployment (`docker-compose.yml` + `docker-compose.prod.yml`), trusted proxy CIDRs, Render deployment preparation (not yet provisioned), and PostgreSQL backup/restore procedures, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md).
 
 ---
 
-## 7. PostgreSQL Backup & Restore
+## 14. Testing & Verification
 
-> **Important:** Always store backup files **outside** the `powerpulse_pgdata` Docker volume (e.g. `./backups/`, which is gitignored, and replicate off-host). Never pass PostgreSQL passwords as command-line flags; `docker compose exec -T db ...` connects over the container's local Unix socket without exposing credentials in shell history or process listings. For TCP connections, use a `0600` `.pgpass` file (`PGPASSFILE`).
+### Backend Tests (`8` Test Modules in `backend/tests/`)
+By default, `pytest` uses an isolated temporary SQLite database unless `TEST_DATABASE_URL` is set. **Note:** If your root `.env` defines Docker container paths (`DATA_PROCESSED_DIR=/app/data/processed`, `ML_MODELS_DIR=/app/ml/models`), override them to repo-relative paths when running `pytest` on the host:
 
-### Create a Timestamped Custom-Format Backup (`pg_dump -Fc`)
-
-**Linux / macOS (Bash):**
 ```bash
-mkdir -p backups
-TS=$(date +%Y%m%d_%H%M%S)
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner --no-privileges' > "backups/powerpulse_${TS}.dump"
+# Linux / macOS (host)
+DATA_PROCESSED_DIR=data/processed ML_MODELS_DIR=ml/models pytest backend/tests -v
 ```
-
-**Windows (PowerShell — avoid `>` stdout redirection, which corrupts binary archives in PowerShell 5.1):**
 ```powershell
-New-Item -ItemType Directory -Force -Path backups | Out-Null
-$ts = Get-Date -Format "yyyyMMdd_HHmmss"
-$dumpPath = "backups/powerpulse_$ts.dump"
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner --no-privileges -f /tmp/powerpulse_backup.dump'
-docker cp powerpulse-db:/tmp/powerpulse_backup.dump $dumpPath
-docker compose exec -T db rm -f /tmp/powerpulse_backup.dump
+# Windows PowerShell (host)
+$env:DATA_PROCESSED_DIR="data/processed"; $env:ML_MODELS_DIR="ml/models"; python -m pytest backend/tests -v
+```
+```bash
+# Against isolated PostgreSQL inside running Docker dev containers (Bash; safe to repeat)
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+SELECT 'CREATE DATABASE powerpulse_test'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'powerpulse_test')\gexec
+SQL
+docker compose exec -T backend sh -c 'TEST_DATABASE_URL="postgresql+psycopg://<POSTGRES_USER>:<POSTGRES_PASSWORD>@db:5432/powerpulse_test" pytest /app/backend/tests -v'
+```
+```powershell
+# Against isolated PostgreSQL inside running Docker dev containers (Windows PowerShell; safe to repeat)
+"SELECT 'CREATE DATABASE powerpulse_test' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'powerpulse_test')\gexec" | docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1'
+docker compose exec -T backend sh -c 'TEST_DATABASE_URL="postgresql+psycopg://<POSTGRES_USER>:<POSTGRES_PASSWORD>@db:5432/powerpulse_test" pytest /app/backend/tests -v'
 ```
 
-Inspect the archive contents:
+### Frontend Tests (`11` Suites, `72` Tests), Typecheck & Production Build
 ```bash
-docker cp backups/powerpulse_<TS>.dump powerpulse-db:/tmp/verify.dump
-docker compose exec -T db pg_restore --list /tmp/verify.dump
-docker compose exec -T db rm -f /tmp/verify.dump
-```
-
-### Safe Restore Verification (Separate Temporary Database)
-Never restore directly over the live `powerpulse` database before verifying the dump in an isolated temporary database:
-
-```bash
-# 1. Create a temporary verification database
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS powerpulse_restore_verify;" -c "CREATE DATABASE powerpulse_restore_verify;"'
-
-# 2. Restore custom-format archive into the temporary database
-docker cp backups/powerpulse_<TS>.dump powerpulse-db:/tmp/restore.dump
-docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d powerpulse_restore_verify --no-owner --no-privileges --exit-on-error /tmp/restore.dump'
-docker compose exec -T db rm -f /tmp/restore.dump
-
-# 3. Verify row counts and constraints before any cutover or cleanup
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d powerpulse_restore_verify -c "SELECT count(*) AS hourly FROM hourly_consumption;" -c "SELECT constraint_type, count(*) FROM information_schema.table_constraints WHERE table_schema='\''public'\'' GROUP BY constraint_type;"'
-
-# 4. Drop temporary verification database after checks pass
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE powerpulse_restore_verify;"'
-```
-
-### Retention Recommendations
-- Keep **7 daily**, **4 weekly**, and **3 monthly** encrypted backups on off-host object storage or a separate host volume.
-- Run restore verification into a temporary database periodically (and before every major schema upgrade).
-
----
-
-## 8. Testing
-
-```bash
-# Backend suite (SQLite by default, or set TEST_DATABASE_URL for PostgreSQL)
-python -m pytest backend/tests -v
-
-# Backend suite against isolated PostgreSQL inside Docker
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE powerpulse_test;"' || true
-docker compose exec -T backend sh -c 'TEST_DATABASE_URL="postgresql+psycopg://powerpulse:<PASS>@db:5432/powerpulse_test" pytest /app/backend/tests -v'
-
-# Frontend unit tests, TypeScript check, and production build
 cd frontend
 npm test
 npm run typecheck
 npm run build
+```
 
-# ML pipeline regression tests (from repo root)
-cd ..
+### ML Pipeline Verification (Repository Root)
+```bash
+cd ..   # Return from frontend/ if running sequentially; omit if already at repository root
 python ml/test_preprocessing.py
 python ml/test_ml.py
 ```
 
 ---
 
-## 9. Dataset Attribution & Licensing
+## 15. Known Limitations
+
+1. **Historical Dataset Only:** Data ends at `2010-11-26 21:00:00`; no real-time smart-meter ingestion or streaming pipeline is connected.
+2. **Process-Local Rate Limiter:** `SlidingWindowRateLimiter` uses in-memory storage assuming `--workers 1`; multi-replica backend scaling requires a shared store (e.g., Redis).
+3. **Out-of-Band `.joblib` Delivery:** The 48 `.joblib` binaries (`779.25 MiB` uncompressed) are not stored in Git and must be mounted locally or fetched via verified `MODEL_ARCHIVE_URL` + `MODEL_ARCHIVE_SHA256` on new hosts.
+4. **Render Deployment Not Yet Provisioned:** Render compatibility (dynamic `$PORT`, URL normalization, `nginx.conf.template`, `ml/package_models.py`) is implemented locally, but cloud services, external archive hosting, and live Render proxy CIDRs remain unprovisioned.
+5. **Pinned ML Stack:** Serialized `.joblib` files require Python `3.13` with `scikit-learn==1.9.1`, `scipy==1.18.1`, `numpy==2.5.4`, `pandas==3.1.0`, and `joblib==1.5.3`.
+
+---
+
+## 16. Future Improvements
+
+- **GitHub Actions CI/CD:** Automated pipeline running `pytest`, `Vitest`, `tsc --noEmit`, Docker builds, and security checks on every pull request.
+- **Distributed Rate Limiting & Caching:** Redis backend for multi-worker/multi-instance rate limiting and shared inference caching.
+- **Model Monitoring & Uncertainty Intervals:** Prediction quantile/interval bands (`p10`/`p90`), automated drift detection, and scheduled retraining/ONNX evaluation.
+- **Live Telemetry Ingestion:** Optional MQTT/REST meter-ingestion adapter and external release hosting for versioned model archives.
+
+---
+
+## 17. Dataset Attribution & License
 
 PowerPulse uses data derived from the public **Individual Household Electric Power Consumption** dataset:
 
 - **Dataset Title:** Individual Household Electric Power Consumption
-- **Original Creators & Source:** Georges Hebrail and Alice Berard, hosted on the **UCI Machine Learning Repository** ([dataset page](https://archive.ics.uci.edu/dataset/235/individual+household+electric+power+consumption))
+- **Creators & Source:** Georges Hebrail and Alice Berard — **UCI Machine Learning Repository** ([dataset page](https://archive.ics.uci.edu/dataset/235/individual+household+electric+power+consumption))
 - **DOI:** [10.24432/C58K54](https://doi.org/10.24432/C58K54)
 - **License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
-- **Original vs. Derived Artifacts:**
-  - *Original dataset (not tracked in Git):* `2,075,259` minute-resolution household measurements from Sceaux, France, spanning December 2006 to November 2010.
-  - *Processed derivatives in this repository (`data/processed/`):* Hourly aggregated consumption (`hourly_energy.csv`, `34,589` hourly rows covering `2006-12-16` to `2010-11-26`), chronological train/validation/test split metadata (`split_metadata.json`), baseline/model evaluation summaries (`baseline_results.csv`, `model_comparison.csv`, `evaluation_report.json`), and sample 24-hour forecast artifacts (`forecast_24h.csv`).
-
-PowerPulse transforms the original minute-level measurements into hourly aggregated data and derives additional forecasting, evaluation, and reference artifacts. These are modified derivatives of the original dataset.
-
----
-
-## 10. Known Limitations
-
-1. **Historical UCI Dataset Only:** Covers `2006-12-16` to `2010-11-26` (no live smart-meter ingestion or real-time telemetry).
-2. **Single-Worker Rate Limiter:** `SlidingWindowRateLimiter` uses process-local memory and assumes `--workers 1`. Horizontal scaling across multiple backend replicas requires a shared store (e.g., Redis).
-3. **Public DNS Required for ACME Certificates:** Caddy provisions publicly trusted Let's Encrypt certificates only after `PUBLIC_DOMAIN` DNS resolves to the host and ports `80`/`443` are reachable from the internet.
-4. **Two-Hop Forwarding Header Requirement:** In `Caddy -> Nginx -> FastAPI`, `Caddy` overwrites `X-Forwarded-For` and `X-Real-IP` with `{remote_host}` and strips `CF-Connecting-IP`/`True-Client-IP`/`Forwarded`; `Nginx` sets `X-Real-IP` to Caddy's IP and appends it to `X-Forwarded-For`. `TRUSTED_PROXY_CIDRS` should list only the exact Caddy and Nginx `/32` proxy IPs (excluding the `.1` Docker gateway) so `get_trusted_client_ip()` walks `X-Forwarded-For` right-to-left past both trusted proxies to isolate per-client IP rate limits. For future Render deployments, live Render proxy IP/header verification remains pending deployment.
-5. **Pinned ML Runtime:** Deserializing the `48` `.joblib` artifacts requires `scikit-learn==1.9.1`, `scipy==1.18.1`, `numpy==2.5.4`, `pandas==3.1.0`, and `joblib==1.5.3` on Python `3.13`.
+- **Original vs. Derived Artifacts:** The untracked raw dataset contains `2,075,259` minute-level measurements (Dec 2006 – Nov 2010). Tracked artifacts under `data/processed/` (`hourly_energy.csv` with `34,589` hourly rows, `split_metadata.json`, `baseline_results.csv`, `model_comparison.csv`, `evaluation_report.json`, and `forecast_24h.csv`) are modified derivatives created for 24-hour forecasting, evaluation, and reference verification.
