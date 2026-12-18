@@ -4,6 +4,9 @@ import type { ApiErrorEnvelope, AuthTokenResponse } from '../types/api'
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL
 const baseURL = rawBaseUrl !== undefined ? rawBaseUrl : ''
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30000
+export const COLD_START_REQUEST_TIMEOUT_MS = 65000
+
 const REFRESH_LOCK_NAME = 'powerpulse_auth_refresh'
 const DEFAULT_LOCK_TIMEOUT_MS = 10000
 const AUTH_CHANNEL_NAME = 'powerpulse_auth_events'
@@ -180,7 +183,7 @@ export async function withCrossTabRefreshLock<T>(
 
 export const apiClient = axios.create({
   baseURL,
-  timeout: 30000,
+  timeout: DEFAULT_REQUEST_TIMEOUT_MS,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -203,6 +206,7 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 
 export async function refreshSessionWithLock(options?: {
   timeoutMs?: number
+  requestTimeoutMs?: number
 }): Promise<AuthTokenResponse> {
   if (!inflightRefresh) {
     const capturedEpoch = authEpoch
@@ -216,7 +220,12 @@ export async function refreshSessionWithLock(options?: {
             )
           }
 
-          const { data } = await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
+          const { data } =
+            options?.requestTimeoutMs !== undefined
+              ? await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh', undefined, {
+                  timeout: options.requestTimeoutMs,
+                })
+              : await apiClient.post<AuthTokenResponse>('/api/v1/auth/refresh')
 
           if (authEpoch !== capturedEpoch) {
             throw new AuthCoordinationError(
@@ -315,6 +324,16 @@ export function extractApiError(err: unknown): NormalizedApiError {
   if (axios.isAxiosError(err)) {
     const axiosErr = err as AxiosError<ApiErrorEnvelope | { detail?: unknown }>
     if (!axiosErr.response) {
+      if (
+        axiosErr.code === 'ECONNABORTED' ||
+        axiosErr.code === 'ETIMEDOUT' ||
+        /\btimeout\b/i.test(axiosErr.message)
+      ) {
+        return new NormalizedApiError(
+          'The PowerPulse server took too long to respond (it may be waking up from idle sleep). Please retry in a moment.',
+          'request_timeout'
+        )
+      }
       return new NormalizedApiError(
         'Unable to reach the PowerPulse API server. Please verify the backend service is running.',
         'network_error'

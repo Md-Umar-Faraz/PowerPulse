@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
+  COLD_START_REQUEST_TIMEOUT_MS,
   completeAuthenticatedSession,
   getAuthChannelName,
   getAuthEpoch,
@@ -55,7 +56,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     async function restoreSession() {
       try {
-        const res = await powerpulseApi.refresh()
+        const res = await powerpulseApi.refresh({
+          requestTimeoutMs: COLD_START_REQUEST_TIMEOUT_MS,
+        })
         if (!active || getAuthEpoch() !== restoreEpoch) return
         setAccessToken(res.access_token)
         setUser(res.user)

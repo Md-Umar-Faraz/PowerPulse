@@ -1,5 +1,6 @@
 import {
   apiClient,
+  COLD_START_REQUEST_TIMEOUT_MS,
   completeAuthenticatedSession,
   extractApiError,
   logoutSessionWithLock,
@@ -59,9 +60,9 @@ export const powerpulseApi = {
     }
   },
 
-  async refresh(): Promise<AuthTokenResponse> {
+  async refresh(options?: { requestTimeoutMs?: number }): Promise<AuthTokenResponse> {
     try {
-      return await refreshSessionWithLock()
+      return await refreshSessionWithLock(options)
     } catch (err) {
       throw extractApiError(err)
     }
@@ -108,7 +109,9 @@ export const powerpulseApi = {
   // Health
   async getHealthLive(): Promise<LiveHealthResponse> {
     try {
-      const { data } = await apiClient.get<LiveHealthResponse>('/health/live')
+      const { data } = await apiClient.get<LiveHealthResponse>('/health/live', {
+        timeout: COLD_START_REQUEST_TIMEOUT_MS,
+      })
       return data
     } catch (err) {
       throw extractApiError(err)
@@ -127,7 +130,9 @@ export const powerpulseApi = {
   // Consumption
   async getConsumptionLatest(): Promise<ConsumptionRecord> {
     try {
-      const { data } = await apiClient.get<ConsumptionRecord>('/api/v1/consumption/latest')
+      const { data } = await apiClient.get<ConsumptionRecord>('/api/v1/consumption/latest', {
+        timeout: COLD_START_REQUEST_TIMEOUT_MS,
+      })
       return data
     } catch (err) {
       throw extractApiError(err)
@@ -174,7 +179,9 @@ export const powerpulseApi = {
   // Models
   async getModelsInfo(): Promise<ModelsInfoResponse> {
     try {
-      const { data } = await apiClient.get<ModelsInfoResponse>('/api/v1/models')
+      const { data } = await apiClient.get<ModelsInfoResponse>('/api/v1/models', {
+        timeout: COLD_START_REQUEST_TIMEOUT_MS,
+      })
       return data
     } catch (err) {
       throw extractApiError(err)

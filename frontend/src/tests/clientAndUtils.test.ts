@@ -6,6 +6,8 @@ import { AuthProvider, useAuth } from '../context/AuthContext'
 import {
   apiClient,
   AuthCoordinationError,
+  COLD_START_REQUEST_TIMEOUT_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   extractApiError,
   getAccessToken,
   getAuthChannelName,
@@ -795,5 +797,163 @@ describe('Phase 13.4.1: Cross-Tab Web Locks, Epoch Guards & Logout Races', () =>
 
     expect(getAccessToken()).toBe('newer-login-jwt')
     expect(screen.getByTestId('cur-email')).toHaveTextContent('newer@powerpulse.local')
+  })
+
+  it('scopes 65s cold-start timeout strictly to wake-up GETs and boot restore while keeping 30s default', async () => {
+    installMockWebLocks()
+    const recordedCalls: Array<{ method: string; url: string; timeout?: number }> = []
+
+    apiClient.defaults.adapter = async (config) => {
+      const method = String(config.method ?? 'get').toUpperCase()
+      const url = config.url ?? ''
+      recordedCalls.push({ method, url, timeout: config.timeout })
+
+      if (url === '/api/v1/auth/login' || url === '/api/v1/auth/register' || url === '/api/v1/auth/refresh') {
+        return {
+          data: { access_token: 'tok-1', token_type: 'bearer', expires_in: 900, user: SAMPLE_USER },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      if (url === '/api/v1/consumption') {
+        return {
+          data: { total: 0, limit: 10, offset: 0, start: null, end: null, items: [] },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      if (url === '/api/v1/forecast') {
+        return { data: { total: 0, limit: 10, offset: 0, items: [] }, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      if (url === '/api/v1/models/evaluations') {
+        return { data: { selected_model: 'GradientBoosting', summaries: [], evaluations: [] }, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      if (url === '/api/v1/admin/users') {
+        return { data: { total: 0, items: [] }, status: 200, statusText: 'OK', headers: {}, config }
+      }
+      return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+    }
+
+    expect(apiClient.defaults.timeout).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30000)
+    expect(COLD_START_REQUEST_TIMEOUT_MS).toBe(65000)
+
+    // Cold-start candidate GETs -> 65s
+    await powerpulseApi.getHealthLive()
+    await powerpulseApi.getConsumptionLatest()
+    await powerpulseApi.getModelsInfo()
+
+    // Ordinary GETs -> 30s default
+    await powerpulseApi.getHealthReady()
+    await powerpulseApi.getConsumptionHistory({})
+    await powerpulseApi.getForecastHistory({})
+    await powerpulseApi.getForecastRun('run-1')
+    await powerpulseApi.getModelEvaluations()
+    await powerpulseApi.getMe()
+    await powerpulseApi.getAdminUsers()
+
+    // Mutating requests & standard refresh -> 30s default
+    await powerpulseApi.login({ email: 'a@b.com', password: 'Password123' })
+    await powerpulseApi.register({ email: 'a@b.com', full_name: 'A', password: 'Password123' })
+    await powerpulseApi.refresh()
+    await powerpulseApi.generateForecast({ forecast_origin: '2010-11-26T20:00:00', model: 'auto' })
+    await powerpulseApi.updateAdminUserRole('u-1', { role: 'admin', is_active: true })
+    await powerpulseApi.logout()
+
+    const byUrl = new Map(recordedCalls.map((c) => [`${c.method} ${c.url}`, c.timeout]))
+    expect(byUrl.get('GET /health/live')).toBe(COLD_START_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/consumption/latest')).toBe(COLD_START_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/models')).toBe(COLD_START_REQUEST_TIMEOUT_MS)
+
+    expect(byUrl.get('GET /health/ready')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/consumption')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/forecast')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/forecast/run-1')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/models/evaluations')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/auth/me')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('GET /api/v1/admin/users')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+
+    expect(byUrl.get('POST /api/v1/auth/login')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('POST /api/v1/auth/register')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('POST /api/v1/auth/refresh')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('POST /api/v1/forecast/generate')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('PATCH /api/v1/admin/users/u-1')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+    expect(byUrl.get('POST /api/v1/auth/logout')).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
+  })
+
+  it('classifies ECONNABORTED as request_timeout while preserving network_error, HTTP errors, and zero mutation retries', async () => {
+    installMockWebLocks()
+    const adapterCalls: Array<{ url: string; timeout?: number }> = []
+    apiClient.defaults.adapter = async (config) => {
+      adapterCalls.push({ url: config.url ?? '', timeout: config.timeout })
+      throw Object.assign(new Error('timeout of 30000ms exceeded'), {
+        isAxiosError: true,
+        code: 'ECONNABORTED',
+        config,
+      })
+    }
+
+    // Mutating operations and refresh must never auto-retry on timeout
+    for (const op of [
+      () => powerpulseApi.login({ email: 'a@b.com', password: 'Password123' }),
+      () => powerpulseApi.register({ email: 'a@b.com', full_name: 'A', password: 'Password123' }),
+      () => powerpulseApi.refresh(),
+      () => powerpulseApi.generateForecast({ forecast_origin: '2010-11-26T20:00:00', model: 'auto' }),
+      () => powerpulseApi.logout(),
+    ]) {
+      let caught: unknown = null
+      try {
+        await op()
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(NormalizedApiError)
+      const norm = caught as NormalizedApiError
+      expect(norm.code).toBe('request_timeout')
+      expect(norm.message).toMatch(/waking up|retry/i)
+    }
+    expect(adapterCalls).toHaveLength(5)
+
+    // Ordinary network failures remain network_error
+    const netErr = extractApiError(
+      Object.assign(new Error('Network Error'), {
+        isAxiosError: true,
+        code: 'ERR_NETWORK',
+        config: {},
+      })
+    )
+    expect(netErr.code).toBe('network_error')
+
+    // HTTP errors preserve status-based classification
+    const httpErr = extractApiError(
+      makeAxiosHttpError(
+        429,
+        { error: { code: 'rate_limit_exceeded', message: 'Slow down' } },
+        {} as InternalAxiosRequestConfig,
+        { 'retry-after': '12' }
+      )
+    )
+    expect(httpErr.code).toBe('rate_limit_exceeded')
+    expect(httpErr.status).toBe(429)
+    expect(httpErr.retryAfterSeconds).toBe(12)
+
+    // Initial AuthProvider boot restore uses 65s cold-start timeout, executes once, and recovers cleanly on timeout
+    adapterCalls.length = 0
+    function BootProbe() {
+      const { isAuthenticated, isLoading } = useAuth()
+      if (isLoading) return React.createElement('span', null, 'booting')
+      return React.createElement('span', { 'data-testid': 'boot-auth' }, isAuthenticated ? 'yes' : 'no')
+    }
+
+    render(React.createElement(AuthProvider, null, React.createElement(BootProbe)))
+    expect(await screen.findByTestId('boot-auth')).toHaveTextContent('no')
+    expect(adapterCalls).toEqual([
+      { url: '/api/v1/auth/refresh', timeout: COLD_START_REQUEST_TIMEOUT_MS },
+    ])
+    expect(getAccessToken()).toBeNull()
   })
 })
