@@ -16,6 +16,10 @@ import { EmptyState, ErrorBanner } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
 import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
 
+type ConcreteForecastModel = Exclude<ForecastModelOption, 'auto'>
+
+const MODEL_FAMILIES: readonly ConcreteForecastModel[] = ['GradientBoosting', 'RandomForest']
+
 const ORIGIN_PRESETS = [
   { label: 'Latest Valid (2010-11-26 20:00)', value: '2010-11-26T20:00' },
   { label: 'Test Split Mid (2010-08-15 12:00)', value: '2010-08-15T12:00' },
@@ -26,6 +30,7 @@ export function EnergyForecastPage() {
   const [origin, setOrigin] = useState('2010-11-26T20:00')
   const [model, setModel] = useState<ForecastModelOption>('auto')
   const [selectedDefault, setSelectedDefault] = useState<string>('GradientBoosting')
+  const [supportedModels, setSupportedModels] = useState<ConcreteForecastModel[] | null>(null)
 
   const [generating, setGenerating] = useState(false)
   const [initError, setInitError] = useState<NormalizedApiError | null>(null)
@@ -42,8 +47,16 @@ export function EnergyForecastPage() {
         powerpulseApi.getModelsInfo(),
         powerpulseApi.getForecastHistory({ limit: 1, offset: 0 }),
       ])
+      const availableModels = modelsInfo.supported_models.filter(
+        (family): family is ConcreteForecastModel =>
+          family === 'GradientBoosting' || family === 'RandomForest'
+      )
       setOrigin(latest.timestamp.slice(0, 16))
       setSelectedDefault(modelsInfo.selected_model)
+      setSupportedModels(availableModels)
+      setModel((prev) =>
+        prev !== 'auto' && !availableModels.includes(prev) ? 'auto' : prev
+      )
       if (runs.items.length > 0) {
         const run = await powerpulseApi.getForecastRun(runs.items[0].run_id)
         setForecast(run)
@@ -80,6 +93,18 @@ export function EnergyForecastPage() {
       setValidationError('Please enter a valid forecast origin timestamp (YYYY-MM-DDTHH:MM).')
       return
     }
+    if (supportedModels !== null) {
+      if (supportedModels.length === 0) {
+        setValidationError('No forecast model family is enabled in this deployment.')
+        return
+      }
+      if (model !== 'auto' && !supportedModels.includes(model)) {
+        setValidationError(
+          `${model} is unavailable in this deployment. Select Auto or an enabled model.`
+        )
+        return
+      }
+    }
 
     submittingRef.current = true
     setGenerating(true)
@@ -101,6 +126,34 @@ export function EnergyForecastPage() {
       setGenerating(false)
     }
   }
+
+  const unavailableModels = useMemo(
+    () =>
+      supportedModels === null
+        ? []
+        : MODEL_FAMILIES.filter((family) => !supportedModels.includes(family)),
+    [supportedModels]
+  )
+
+  const hasAnySupportedModel = supportedModels === null || supportedModels.length > 0
+
+  const resolvedAutoModel = useMemo(() => {
+    if (supportedModels === null) return selectedDefault
+    if (
+      (selectedDefault === 'GradientBoosting' || selectedDefault === 'RandomForest') &&
+      supportedModels.includes(selectedDefault)
+    ) {
+      return selectedDefault
+    }
+    return supportedModels[0] ?? null
+  }, [supportedModels, selectedDefault])
+
+  const autoOptionLabel =
+    resolvedAutoModel === null
+      ? 'Auto (No forecast models available)'
+      : resolvedAutoModel === selectedDefault
+        ? `Auto (Selected: ${selectedDefault})`
+        : `Auto (Active: ${resolvedAutoModel})`
 
   const summary = useMemo(() => {
     if (!forecast || forecast.points.length === 0) return null
@@ -174,19 +227,44 @@ export function EnergyForecastPage() {
                 id="forecast-model-select"
                 value={model}
                 disabled={generating}
+                aria-describedby={
+                  unavailableModels.length > 0 ? 'forecast-model-availability-note' : undefined
+                }
                 onChange={(e) => setModel(e.target.value as ForecastModelOption)}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               >
-                <option value="auto">Auto (Selected: {selectedDefault})</option>
-                <option value="GradientBoosting">GradientBoosting (24 horizons)</option>
-                <option value="RandomForest">RandomForest (24 horizons)</option>
+                <option value="auto" disabled={!hasAnySupportedModel}>
+                  {autoOptionLabel}
+                </option>
+                {MODEL_FAMILIES.map((family) => {
+                  const isSupported =
+                    supportedModels === null || supportedModels.includes(family)
+                  return (
+                    <option key={family} value={family} disabled={!isSupported}>
+                      {isSupported
+                        ? `${family} (24 horizons)`
+                        : `${family} (Unavailable in this deployment)`}
+                    </option>
+                  )
+                })}
               </select>
+              {unavailableModels.length > 0 && (
+                <p
+                  id="forecast-model-availability-note"
+                  className="mt-1 text-[11px] text-slate-500 dark:text-slate-400"
+                >
+                  {unavailableModels.join(', ')} unavailable for live inference in this deployment.
+                  {resolvedAutoModel
+                    ? ` Auto uses ${resolvedAutoModel}; historical comparisons remain on Model Performance.`
+                    : ''}
+                </p>
+              )}
             </div>
 
             <div className="flex items-end">
               <button
                 type="submit"
-                disabled={generating}
+                disabled={generating || !hasAnySupportedModel}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
               >
                 {generating ? (

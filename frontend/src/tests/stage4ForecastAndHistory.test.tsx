@@ -317,6 +317,198 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
       expect(screen.queryByText('Forecast Generation Error')).not.toBeInTheDocument()
       expect(generateSpy).toHaveBeenCalledTimes(2)
     })
+
+    it('A. keeps GradientBoosting, RandomForest, and Auto enabled when both families are supported', async () => {
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      vi.spyOn(powerpulseApi, 'getModelsInfo').mockResolvedValue(SAMPLE_MODELS_INFO)
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const modelSelect = (await screen.findByLabelText('ML Model Family')) as HTMLSelectElement
+      const autoOption = modelSelect.querySelector('option[value="auto"]') as HTMLOptionElement
+      const gbOption = modelSelect.querySelector('option[value="GradientBoosting"]') as HTMLOptionElement
+      const rfOption = modelSelect.querySelector('option[value="RandomForest"]') as HTMLOptionElement
+
+      await waitFor(() => {
+        expect(gbOption.disabled).toBe(false)
+        expect(rfOption.disabled).toBe(false)
+      })
+      expect(autoOption.disabled).toBe(false)
+      expect(autoOption.textContent).toBe('Auto (Selected: GradientBoosting)')
+      expect(gbOption.textContent).toBe('GradientBoosting (24 horizons)')
+      expect(rfOption.textContent).toBe('RandomForest (24 horizons)')
+      expect(screen.queryByText(/unavailable for live inference/i)).not.toBeInTheDocument()
+    })
+
+    it('B. disables and labels RandomForest as unavailable in GradientBoosting-only mode', async () => {
+      let resolveModels!: (val: ModelsInfoResponse) => void
+      const deferredModels = new Promise<ModelsInfoResponse>((resolve) => {
+        resolveModels = resolve
+      })
+
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      vi.spyOn(powerpulseApi, 'getModelsInfo').mockReturnValue(deferredModels)
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      const user = userEvent.setup()
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const modelSelect = (await screen.findByLabelText('ML Model Family')) as HTMLSelectElement
+      // User picks RandomForest before modelsInfo arrives; resolving GB-only resets cleanly to 'auto'.
+      await user.selectOptions(modelSelect, 'RandomForest')
+      expect(modelSelect.value).toBe('RandomForest')
+
+      resolveModels({
+        ...SAMPLE_MODELS_INFO,
+        supported_models: ['GradientBoosting'],
+      })
+
+      const autoOption = modelSelect.querySelector('option[value="auto"]') as HTMLOptionElement
+      const gbOption = modelSelect.querySelector('option[value="GradientBoosting"]') as HTMLOptionElement
+      const rfOption = modelSelect.querySelector('option[value="RandomForest"]') as HTMLOptionElement
+
+      await waitFor(() => {
+        expect(rfOption.disabled).toBe(true)
+        expect(modelSelect.value).toBe('auto')
+      })
+      expect(gbOption.disabled).toBe(false)
+      expect(autoOption.disabled).toBe(false)
+      expect(autoOption.textContent).toBe('Auto (Selected: GradientBoosting)')
+      expect(rfOption.textContent).toBe('RandomForest (Unavailable in this deployment)')
+      expect(
+        screen.getByText(/RandomForest unavailable for live inference in this deployment/i)
+      ).toBeInTheDocument()
+    })
+
+    it('C. disables GradientBoosting and resolves Auto label to RandomForest in RandomForest-only mode', async () => {
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      vi.spyOn(powerpulseApi, 'getModelsInfo').mockResolvedValue({
+        ...SAMPLE_MODELS_INFO,
+        selected_model: 'GradientBoosting',
+        supported_models: ['RandomForest'],
+      })
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      const rfAutoRun = makeForecastRun('run-rf-auto', 'RandomForest', '2010-11-26T20:00:00', 1.4)
+      const generateSpy = vi.spyOn(powerpulseApi, 'generateForecast').mockResolvedValue(rfAutoRun)
+
+      const user = userEvent.setup()
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const modelSelect = (await screen.findByLabelText('ML Model Family')) as HTMLSelectElement
+      const autoOption = modelSelect.querySelector('option[value="auto"]') as HTMLOptionElement
+      const gbOption = modelSelect.querySelector('option[value="GradientBoosting"]') as HTMLOptionElement
+      const rfOption = modelSelect.querySelector('option[value="RandomForest"]') as HTMLOptionElement
+
+      await waitFor(() => {
+        expect(gbOption.disabled).toBe(true)
+      })
+      expect(rfOption.disabled).toBe(false)
+      expect(autoOption.disabled).toBe(false)
+      expect(autoOption.textContent).toBe('Auto (Active: RandomForest)')
+      expect(gbOption.textContent).toBe('GradientBoosting (Unavailable in this deployment)')
+      expect(
+        screen.getByText(/GradientBoosting unavailable for live inference in this deployment.*Auto uses RandomForest/i)
+      ).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: /generate forecast/i }))
+      await waitFor(() => {
+        expect(generateSpy).toHaveBeenCalledWith({
+          forecast_origin: '2010-11-26T20:00:00',
+          model: 'auto',
+        })
+      })
+      expect(await screen.findByText('run-rf-auto')).toBeInTheDocument()
+    })
+
+    it('D. keeps options enabled while loading and does not claim models unavailable on API failure', async () => {
+      let resolveModels!: (val: ModelsInfoResponse) => void
+      const deferredModels = new Promise<ModelsInfoResponse>((resolve) => {
+        resolveModels = resolve
+      })
+
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      const modelsSpy = vi
+        .spyOn(powerpulseApi, 'getModelsInfo')
+        .mockReturnValueOnce(deferredModels)
+        .mockRejectedValueOnce(new NormalizedApiError('Backend unreachable', 'network_error'))
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      const view = renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const loadingSelect = (await screen.findByLabelText('ML Model Family')) as HTMLSelectElement
+      const loadingAuto = loadingSelect.querySelector('option[value="auto"]') as HTMLOptionElement
+      const loadingGb = loadingSelect.querySelector('option[value="GradientBoosting"]') as HTMLOptionElement
+      const loadingRf = loadingSelect.querySelector('option[value="RandomForest"]') as HTMLOptionElement
+
+      expect(loadingAuto.disabled).toBe(false)
+      expect(loadingGb.disabled).toBe(false)
+      expect(loadingRf.disabled).toBe(false)
+      expect(screen.queryByText(/Unavailable in this deployment/i)).not.toBeInTheDocument()
+
+      resolveModels(SAMPLE_MODELS_INFO)
+      await waitFor(() => expect(modelsSpy).toHaveBeenCalledTimes(1))
+      view.unmount()
+
+      // API failure case
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      expect(await screen.findByText('Initial Data Load Warning')).toBeInTheDocument()
+      const errSelect = screen.getByLabelText('ML Model Family') as HTMLSelectElement
+      const errGb = errSelect.querySelector('option[value="GradientBoosting"]') as HTMLOptionElement
+      const errRf = errSelect.querySelector('option[value="RandomForest"]') as HTMLOptionElement
+      expect(errGb.disabled).toBe(false)
+      expect(errRf.disabled).toBe(false)
+      expect(errGb.textContent).toBe('GradientBoosting (24 horizons)')
+      expect(errRf.textContent).toBe('RandomForest (24 horizons)')
+      expect(screen.queryByText(/Unavailable in this deployment/i)).not.toBeInTheDocument()
+    })
   })
 
   describe('Phase 2 — ModelPerformancePage', () => {
