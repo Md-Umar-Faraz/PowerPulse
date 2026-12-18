@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import ipaddress
 import re
 import tarfile
 import tempfile
@@ -23,6 +24,11 @@ SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 DEFAULT_MAX_REDIRECTS = 5
 LOCAL_TEST_HTTP_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "host.docker.internal"})
+GITHUB_RELEASE_CDN_HOSTS = frozenset({
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
 
 
 def expected_filenames(profile: str = "full") -> set[str]:
@@ -50,11 +56,27 @@ def redact_url(url: str) -> str:
     return f"{parsed.scheme}://{host}{port}{parsed.path}"
 
 
+def _is_ip_literal(host: str) -> bool:
+    """Return True when host is a literal IPv4 or IPv6 address."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def redact_text_urls(text: str) -> str:
+    """Strip query strings and fragments from any URLs embedded in diagnostic messages."""
+    return re.sub(r"https?://[^\s'\"<>]+", lambda m: redact_url(m.group(0)), text)
+
+
 def validate_url(
     url: str,
     *,
     allow_insecure_http: bool = False,
     require_https: bool = False,
+    is_redirect: bool = False,
+    initial_host: str | None = None,
 ) -> str:
     """Validate URL transport security, host restrictions, and absence of credentials."""
     if not url:
@@ -63,10 +85,6 @@ def validate_url(
     parsed = urlparse(url)
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("MODEL_ARCHIVE_URL must not embed credentials or tokens.")
-    if parsed.query or "?" in url:
-        raise ValueError(
-            f"MODEL_ARCHIVE_URL must not contain query parameters ({redact_url(url)})."
-        )
     if parsed.fragment or "#" in url:
         raise ValueError(
             f"MODEL_ARCHIVE_URL must not contain fragments ({redact_url(url)})."
@@ -75,22 +93,52 @@ def validate_url(
         raise ValueError("MODEL_ARCHIVE_URL must include a valid host.")
 
     scheme = parsed.scheme.lower()
-    if scheme == "https":
-        return scheme
+    host = parsed.hostname.lower()
 
-    if scheme == "http":
+    if scheme == "https":
+        pass
+    elif scheme == "http":
         if require_https or not allow_insecure_http:
             raise ValueError(
                 f"Insecure http:// URL rejected ({redact_url(url)}): HTTPS is required."
             )
-        if parsed.hostname.lower() not in LOCAL_TEST_HTTP_HOSTS:
+        if host not in LOCAL_TEST_HTTP_HOSTS:
             raise ValueError(
                 f"Insecure http:// URL rejected ({redact_url(url)}): "
                 "HTTP testing is restricted to loopback/local test hosts."
             )
-        return scheme
+    else:
+        raise ValueError(f"Unsupported URL scheme '{scheme}' ({redact_url(url)}): HTTPS is required.")
 
-    raise ValueError(f"Unsupported URL scheme '{scheme}' ({redact_url(url)}): HTTPS is required.")
+    if is_redirect:
+        if scheme == "https":
+            if host == "localhost" or host.endswith(".localhost") or _is_ip_literal(host):
+                raise ValueError(
+                    f"Redirect to localhost or IP address rejected ({redact_url(url)})."
+                )
+            allowed_hosts = set(GITHUB_RELEASE_CDN_HOSTS)
+            if initial_host:
+                allowed_hosts.add(initial_host.lower())
+            if host not in allowed_hosts:
+                raise ValueError(
+                    f"Redirect to untrusted host rejected ({redact_url(url)})."
+                )
+            if host in GITHUB_RELEASE_CDN_HOSTS and parsed.port not in (None, 443):
+                raise ValueError(
+                    f"Redirect CDN URL must use standard HTTPS port ({redact_url(url)})."
+                )
+        elif initial_host and host != initial_host.lower():
+            raise ValueError(
+                f"Redirect to untrusted host rejected ({redact_url(url)})."
+            )
+
+    if parsed.query or "?" in url:
+        if not (is_redirect and scheme == "https" and host in GITHUB_RELEASE_CDN_HOSTS):
+            raise ValueError(
+                f"MODEL_ARCHIVE_URL must not contain query parameters ({redact_url(url)})."
+            )
+
+    return scheme
 
 
 def validate_inputs(
@@ -108,21 +156,29 @@ def validate_inputs(
 
 
 class SecureRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Redirect handler that enforces transport security, credential checks, and redirect limits."""
+    """Redirect handler enforcing HTTPS, exact host allowlists, loop bounds, and header stripping."""
 
     def __init__(
         self,
         *,
         initial_scheme: str,
+        initial_host: str | None = None,
         allow_insecure_http: bool = False,
         max_redirects: int = DEFAULT_MAX_REDIRECTS,
     ) -> None:
         self.initial_scheme = initial_scheme.lower()
+        self.initial_host = initial_host.lower() if initial_host else None
         self.allow_insecure_http = allow_insecure_http
         self.max_redirects = max_redirects
         self.redirect_count = 0
+        self._seen_urls: set[str] = set()
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        if self.initial_host is None:
+            parsed_req_host = urlparse(req.full_url).hostname
+            self.initial_host = parsed_req_host.lower() if parsed_req_host else None
+        self._seen_urls.add(req.full_url)
+
         self.redirect_count += 1
         if self.redirect_count > self.max_redirects:
             raise urllib.error.HTTPError(
@@ -140,8 +196,27 @@ class SecureRedirectHandler(urllib.request.HTTPRedirectHandler):
             resolved_url,
             allow_insecure_http=self.allow_insecure_http,
             require_https=require_https,
+            is_redirect=True,
+            initial_host=self.initial_host,
         )
-        return super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if resolved_url in self._seen_urls:
+            raise urllib.error.HTTPError(
+                redact_url(resolved_url),
+                code,
+                f"Redirect loop detected ({redact_url(resolved_url)}).",
+                headers,
+                fp,
+            )
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if new_req is not None:
+            for hdr in list(new_req.headers):
+                if hdr.lower() in SENSITIVE_REDIRECT_HEADERS:
+                    new_req.headers.pop(hdr, None)
+            for hdr in list(new_req.unredirected_hdrs):
+                if hdr.lower() in SENSITIVE_REDIRECT_HEADERS:
+                    new_req.unredirected_hdrs.pop(hdr, None)
+        return new_req
 
 
 def sha256_file(path: Path) -> str:
@@ -208,11 +283,13 @@ def fetch_and_extract(
         raise ValueError("max_bytes must be positive.")
 
     initial_scheme = validate_inputs(url, expected_sha256, allow_insecure_http=allow_insecure_http)
+    initial_host = urlparse(url).hostname
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     opener = urllib.request.build_opener(
         SecureRedirectHandler(
             initial_scheme=initial_scheme,
+            initial_host=initial_host,
             allow_insecure_http=allow_insecure_http,
             max_redirects=max_redirects,
         )
@@ -248,11 +325,11 @@ def fetch_and_extract(
                         out.write(chunk)
         except urllib.error.HTTPError as exc:
             raise RuntimeError(
-                f"Archive download failed with HTTP {exc.code} from {redact_url(url)}."
+                f"Archive download failed with HTTP {exc.code} from {redact_url(url)}: {redact_text_urls(str(exc.reason))}."
             ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(
-                f"Archive download failed from {redact_url(url)}: {exc.reason}"
+                f"Archive download failed from {redact_url(url)}: {redact_text_urls(str(exc.reason))}"
             ) from exc
 
         actual_sha256 = sha256_file(archive_path)
