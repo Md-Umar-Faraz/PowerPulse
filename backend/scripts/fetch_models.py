@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 MODEL_FAMILIES = ("GradientBoosting", "RandomForest")
+ARCHIVE_PROFILES = ("full", "gb-only")
 HORIZONS = tuple(range(1, 25))
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -24,12 +25,17 @@ DEFAULT_MAX_REDIRECTS = 5
 LOCAL_TEST_HTTP_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "host.docker.internal"})
 
 
-def expected_filenames() -> set[str]:
-    """Return the exact set of 96 expected model and metadata filenames."""
+def expected_filenames(profile: str = "full") -> set[str]:
+    """Return the exact set of expected model and metadata filenames for a profile."""
+    if profile not in ARCHIVE_PROFILES:
+        raise ValueError(f"Unsupported archive profile '{profile}'. Expected one of {ARCHIVE_PROFILES}.")
+    binary_families = MODEL_FAMILIES if profile == "full" else ("GradientBoosting",)
     names: set[str] = set()
     for family in MODEL_FAMILIES:
+        include_binary = family in binary_families
         for horizon in HORIZONS:
-            names.add(f"{family}_horizon_{horizon}h.joblib")
+            if include_binary:
+                names.add(f"{family}_horizon_{horizon}h.joblib")
             names.add(f"{family}_horizon_{horizon}h_meta.json")
     return names
 
@@ -147,9 +153,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest().lower()
 
 
-def validate_and_extract_archive(archive_path: Path, dest_dir: Path) -> int:
-    """Validate tar member safety and completeness, then extract all 96 artifacts."""
-    expected = expected_filenames()
+def validate_and_extract_archive(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    profile: str = "full",
+) -> int:
+    """Validate tar member safety and completeness, then extract all expected artifacts."""
+    expected = expected_filenames(profile)
     with tarfile.open(archive_path, mode="r:gz") as tar:
         members = tar.getmembers()
         if len(members) != len(expected):
@@ -185,11 +196,14 @@ def fetch_and_extract(
     expected_sha256: str,
     dest_dir: Path,
     *,
+    profile: str = "full",
     allow_insecure_http: bool = False,
     max_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
 ) -> int:
-    """Download, verify size and SHA-256, and extract all 96 model artifacts into dest_dir."""
+    """Download, verify size and SHA-256, and extract expected model artifacts into dest_dir."""
+    if profile not in ARCHIVE_PROFILES:
+        raise ValueError(f"Unsupported archive profile '{profile}'. Expected one of {ARCHIVE_PROFILES}.")
     if max_bytes <= 0:
         raise ValueError("max_bytes must be positive.")
 
@@ -247,7 +261,7 @@ def fetch_and_extract(
                 f"Archive SHA-256 verification failed: expected {expected_sha256.lower()}, got {actual_sha256}"
             )
 
-        return validate_and_extract_archive(archive_path, dest_dir)
+        return validate_and_extract_archive(archive_path, dest_dir, profile=profile)
 
 
 def main() -> None:
@@ -255,6 +269,7 @@ def main() -> None:
     parser.add_argument("--url", required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--dest", type=Path, default=Path("/app/ml/models"))
+    parser.add_argument("--profile", choices=ARCHIVE_PROFILES, default="full")
     parser.add_argument(
         "--allow-insecure-http",
         action="store_true",
@@ -267,6 +282,7 @@ def main() -> None:
         args.url,
         args.sha256,
         args.dest,
+        profile=args.profile,
         allow_insecure_http=args.allow_insecure_http,
         max_bytes=args.max_bytes,
     )

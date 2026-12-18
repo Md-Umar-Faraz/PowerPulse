@@ -39,6 +39,7 @@ async def lifespan(app: FastAPI):
         models_dir=settings.ML_MODELS_DIR,
         preload_gb=settings.PRELOAD_GRADIENT_BOOSTING,
         rf_cache_max_size=settings.RF_CACHE_MAX_SIZE,
+        enabled_models=settings.ENABLED_FORECAST_MODELS,
     )
     registry.validate_all_artifacts()
     app.state.model_registry = registry
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):
             "extra_fields": {
                 "environment": settings.ENVIRONMENT,
                 "rate_limit_enabled": settings.RATE_LIMIT_ENABLED,
+                "enabled_models": reg_status["supported_models"],
                 "gb_loaded_count": reg_status["gb_loaded_count"],
                 "rf_cache_max_size": reg_status["rf_cache_max_size"],
             }

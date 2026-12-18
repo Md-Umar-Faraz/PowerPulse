@@ -41,20 +41,37 @@ class ModelRegistry:
         *,
         preload_gb: bool = True,
         rf_cache_max_size: int = 3,
+        enabled_models: tuple[str, ...] | list[str] | None = None,
     ) -> None:
         if not 1 <= rf_cache_max_size <= 24:
             raise ValueError("rf_cache_max_size must be between 1 and 24")
 
+        if enabled_models is None:
+            resolved_enabled = SUPPORTED_MODELS
+        else:
+            deduped: list[str] = []
+            for name in enabled_models:
+                if name not in SUPPORTED_MODELS:
+                    raise InvalidModelError(
+                        f"Unsupported model '{name}'. Expected one of {SUPPORTED_MODELS}."
+                    )
+                if name not in deduped:
+                    deduped.append(name)
+            if not deduped:
+                raise ValueError("enabled_models must contain at least one model family")
+            resolved_enabled = tuple(deduped)
+
         self.models_dir = Path(models_dir)
         self.preload_gb = preload_gb
         self.rf_cache_max_size = rf_cache_max_size
+        self.enabled_models: tuple[str, ...] = resolved_enabled
 
         self._lock = threading.RLock()
         self._gb_models: dict[int, LoadedModelEntry] = {}
         self._rf_cache: OrderedDict[int, LoadedModelEntry] = OrderedDict()
         self._metadata_cache: dict[tuple[str, int], dict[str, Any]] = {}
 
-        if preload_gb:
+        if preload_gb and "GradientBoosting" in self.enabled_models:
             self.preload_gradient_boosting()
 
     def _artifact_paths(self, model_name: str, horizon: int) -> tuple[Path, Path]:
@@ -100,7 +117,9 @@ class ModelRegistry:
         return LoadedModelEntry(model=model, metadata=meta)
 
     def preload_gradient_boosting(self) -> int:
-        """Eagerly load all 24 GradientBoosting models into memory."""
+        """Eagerly load all 24 GradientBoosting models into memory when enabled."""
+        if "GradientBoosting" not in self.enabled_models:
+            return 0
         with self._lock:
             for h in HORIZONS:
                 if h not in self._gb_models:
@@ -112,6 +131,11 @@ class ModelRegistry:
         if model_name not in SUPPORTED_MODELS:
             raise InvalidModelError(
                 f"Unsupported model '{model_name}'. Expected one of {SUPPORTED_MODELS}."
+            )
+        if model_name not in self.enabled_models:
+            raise InvalidModelError(
+                f"Model '{model_name}' is disabled in this deployment. "
+                f"Enabled models: {', '.join(self.enabled_models)}."
             )
         if horizon not in HORIZONS:
             raise ValueError(f"Horizon must be between 1 and 24, got {horizon}.")
@@ -139,17 +163,19 @@ class ModelRegistry:
             return entry
 
     def validate_all_artifacts(self) -> dict[str, int]:
-        """Validate existence and feature_names compatibility for all 48 model artifacts.
+        """Validate metadata for all 48 horizons and .joblib binaries for enabled model families.
 
-        Does NOT load RandomForest .joblib binaries into memory (preserves lazy LRU cache).
+        Does NOT load RandomForest .joblib binaries into memory (preserves lazy LRU cache
+        and allows GradientBoosting-only operation without RandomForest binaries on disk).
         """
         from app.ml.feature_builder import get_feature_cols_for_horizon
 
         validated = 0
         for model_name in SUPPORTED_MODELS:
+            require_binary = model_name in self.enabled_models
             for h in HORIZONS:
                 model_path, _ = self._artifact_paths(model_name, h)
-                if not model_path.exists():
+                if require_binary and not model_path.exists():
                     raise ModelArtifactError(f"Missing model artifact: {model_path.name}")
                 meta = self.get_metadata(model_name, h)
                 expected_cols = get_feature_cols_for_horizon(h)
@@ -165,7 +191,7 @@ class ModelRegistry:
         with self._lock:
             return {
                 "models_dir": str(self.models_dir),
-                "supported_models": list(SUPPORTED_MODELS),
+                "supported_models": list(self.enabled_models),
                 "gb_loaded_count": len(self._gb_models),
                 "rf_cached_count": len(self._rf_cache),
                 "rf_cached_horizons": list(self._rf_cache.keys()),

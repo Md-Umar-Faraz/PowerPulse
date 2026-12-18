@@ -190,3 +190,23 @@ def test_duplicate_tar_member_rejected_and_96_valid_accepted(tmp_path: Path) -> 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_gb_only_profile_accepts_72_files_and_full_rejects_it(tmp_path: Path) -> None:
+    """Verify gb-only archive requires 24 GB binaries + 48 metadata files (72 total)."""
+    gb_tar = tmp_path / "ml-models-gb-v1.tar.gz"
+    expected_72 = sorted(fetch_models.expected_filenames("gb-only"))
+    assert len(expected_72) == 72
+
+    with tarfile.open(gb_tar, "w:gz") as tar:
+        for name in expected_72:
+            info = tarfile.TarInfo(name=name)
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"data"))
+
+    with pytest.raises(RuntimeError, match="expected 96|Archive must contain exactly 96"):
+        fetch_models.validate_and_extract_archive(gb_tar, tmp_path / "out_full", profile="full")
+
+    extracted = fetch_models.validate_and_extract_archive(gb_tar, tmp_path / "out_gb", profile="gb-only")
+    assert extracted == 72
+    assert len(list((tmp_path / "out_gb").iterdir())) == 72

@@ -1,14 +1,15 @@
 """Application settings loaded from environment variables."""
 
 import ipaddress
+import json
 import secrets
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 # PowerPulse/backend/app/core/config.py -> parents[3] is PowerPulse/
@@ -37,6 +38,10 @@ class Settings(BaseSettings):
     ML_MODELS_DIR: Path = PROJECT_ROOT / "ml" / "models"
 
     DEFAULT_MODEL: Literal["auto", "GradientBoosting", "RandomForest"] = "auto"
+    ENABLED_FORECAST_MODELS: Annotated[list[str], NoDecode] = [
+        "GradientBoosting",
+        "RandomForest",
+    ]
     PRELOAD_GRADIENT_BOOSTING: bool = True
     RF_CACHE_MAX_SIZE: int = Field(default=3, ge=1, le=24)
 
@@ -105,6 +110,43 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must specify a valid PostgreSQL host and database name.")
         return normalized
 
+    @field_validator("ENABLED_FORECAST_MODELS", mode="before")
+    @classmethod
+    def _parse_enabled_models(cls, value: object) -> list[str]:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                items = []
+            elif stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "ENABLED_FORECAST_MODELS must be a valid JSON list or comma-separated string."
+                    ) from exc
+                if not isinstance(parsed, list):
+                    raise ValueError("ENABLED_FORECAST_MODELS JSON value must be a list.")
+                items = [str(item).strip() for item in parsed if str(item).strip()]
+            else:
+                items = [part.strip() for part in stripped.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            raise ValueError("ENABLED_FORECAST_MODELS must be a list or comma-separated string.")
+
+        allowed = ("GradientBoosting", "RandomForest")
+        deduped: list[str] = []
+        for name in items:
+            if name not in allowed:
+                raise ValueError(
+                    f"Unsupported model '{name}' in ENABLED_FORECAST_MODELS. Allowed: {allowed}."
+                )
+            if name not in deduped:
+                deduped.append(name)
+        if not deduped:
+            raise ValueError("ENABLED_FORECAST_MODELS must enable at least one model family.")
+        return deduped
+
     @field_validator("TRUSTED_PROXY_CIDRS")
     @classmethod
     def _validate_trusted_proxy_cidrs(cls, value: list[str]) -> list[str]:
@@ -126,6 +168,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_security_settings(self) -> "Settings":
+        if self.DEFAULT_MODEL != "auto" and self.DEFAULT_MODEL not in self.ENABLED_FORECAST_MODELS:
+            raise ValueError(
+                f"DEFAULT_MODEL '{self.DEFAULT_MODEL}' must be enabled in ENABLED_FORECAST_MODELS."
+            )
+
         if not self.JWT_SECRET_KEY:
             if self.ENVIRONMENT == "production":
                 raise ValueError("JWT_SECRET_KEY must be explicitly set in production.")

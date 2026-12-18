@@ -29,6 +29,7 @@ COPY data/processed/hourly_energy.csv \
 # Path B (remote Render build): fetch & SHA-256 verify versioned archive at build time.
 ARG MODEL_ARCHIVE_URL=""
 ARG MODEL_ARCHIVE_SHA256=""
+ARG MODEL_ARCHIVE_PROFILE="full"
 ARG ALLOW_INSECURE_HTTP="false"
 
 RUN for f in hourly_energy.csv split_metadata.json model_comparison.csv evaluation_report.json forecast_24h.csv; do \
@@ -41,6 +42,7 @@ RUN for f in hourly_energy.csv split_metadata.json model_comparison.csv evaluati
          python /app/backend/scripts/fetch_models.py \
            --url "$MODEL_ARCHIVE_URL" \
            --sha256 "$MODEL_ARCHIVE_SHA256" \
+           --profile "$MODEL_ARCHIVE_PROFILE" \
            --dest /app/ml/models \
            $INSECURE_FLAG; \
        fi \

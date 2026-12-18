@@ -424,6 +424,140 @@ def test_forecast_rejects_non_finite_and_negative_predictions(
             assert resp.json()["points"][0]["predicted_energy_kwh"] == pytest.approx(bad_pred)
 
 
+def test_gb_only_api_mode_preserves_comparisons_and_rejects_rf_forecast(
+    seeded_engine,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify GradientBoosting-only deployment serves /models comparisons and rejects RF forecast cleanly."""
+    import shutil
+
+    gb_only_dir = tmp_path / "gb_only_models"
+    gb_only_dir.mkdir()
+    for h in range(1, 25):
+        shutil.copy2(ml_models_dir / f"GradientBoosting_horizon_{h}h.joblib", gb_only_dir)
+        shutil.copy2(ml_models_dir / f"GradientBoosting_horizon_{h}h_meta.json", gb_only_dir)
+        shutil.copy2(ml_models_dir / f"RandomForest_horizon_{h}h_meta.json", gb_only_dir)
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=gb_only_dir,
+        ENABLED_FORECAST_MODELS=["GradientBoosting"],
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=1,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        ready = client.get("/health/ready")
+        assert ready.status_code == 200
+        assert ready.json()["supported_models"] == ["GradientBoosting"]
+        assert ready.json()["gb_loaded_count"] == 24
+
+        models_resp = client.get("/api/v1/models")
+        assert models_resp.status_code == 200
+        m_data = models_resp.json()
+        assert m_data["supported_models"] == ["GradientBoosting"]
+        assert {m["model_name"] for m in m_data["models"]} == {"GradientBoosting", "RandomForest"}
+
+        eval_resp = client.get("/api/v1/models/evaluations")
+        assert eval_resp.status_code == 200
+        assert len(eval_resp.json()["summaries"]) == 2
+        assert len(eval_resp.json()["evaluations"]) == 48
+
+        headers = _register_and_get_headers(client, f"gbonly_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        gb_resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+            headers=headers,
+        )
+        assert gb_resp.status_code == 201
+        assert gb_resp.json()["model_name"] == "GradientBoosting"
+        assert len(gb_resp.json()["points"]) == 24
+
+        with Session(seeded_engine) as verify_sess:
+            runs_before = verify_sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_before = verify_sess.scalar(select(func.count()).select_from(ForecastPoint))
+
+        rf_resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+            headers=headers,
+        )
+        assert rf_resp.status_code == 400
+        assert rf_resp.json()["error"]["code"] == "invalid_model"
+        assert "disabled" in rf_resp.json()["error"]["message"].lower()
+
+        with Session(seeded_engine) as verify_sess:
+            runs_after = verify_sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_after = verify_sess.scalar(select(func.count()).select_from(ForecastPoint))
+        assert runs_after == runs_before
+        assert points_after == points_before
+
+
+def test_rf_only_api_mode_auto_fallback_and_gb_rejection(
+    seeded_engine,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify RF-only mode falls back safely for model='auto' and rejects GB with zero DB writes."""
+    import shutil
+
+    rf_only_dir = tmp_path / "rf_only_models_api"
+    rf_only_dir.mkdir()
+    for h in range(1, 25):
+        shutil.copy2(ml_models_dir / f"RandomForest_horizon_{h}h.joblib", rf_only_dir)
+        shutil.copy2(ml_models_dir / f"RandomForest_horizon_{h}h_meta.json", rf_only_dir)
+        shutil.copy2(ml_models_dir / f"GradientBoosting_horizon_{h}h_meta.json", rf_only_dir)
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=rf_only_dir,
+        ENABLED_FORECAST_MODELS=["RandomForest"],
+        DEFAULT_MODEL="auto",
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(client, f"rfonly_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        auto_resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+            headers=headers,
+        )
+        assert auto_resp.status_code == 201
+        assert auto_resp.json()["model_name"] == "RandomForest"
+        assert auto_resp.json()["is_selected_default"] is False
+        assert len(auto_resp.json()["points"]) == 24
+
+        with Session(seeded_engine) as verify_sess:
+            runs_before = verify_sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_before = verify_sess.scalar(select(func.count()).select_from(ForecastPoint))
+
+        gb_resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers=headers,
+        )
+        assert gb_resp.status_code == 400
+        assert gb_resp.json()["error"]["code"] == "invalid_model"
+        assert "disabled" in gb_resp.json()["error"]["message"].lower()
+
+        with Session(seeded_engine) as verify_sess:
+            runs_after = verify_sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_after = verify_sess.scalar(select(func.count()).select_from(ForecastPoint))
+        assert runs_after == runs_before
+        assert points_after == points_before
+
+
 def _yield_session(engine):
     with Session(engine) as session:
         yield session

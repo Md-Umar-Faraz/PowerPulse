@@ -13,14 +13,25 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     """Create a SQLAlchemy engine for PostgreSQL (or SQLite in local tests)."""
     url = database_url or get_settings().DATABASE_URL
     connect_args: dict[str, object] = {}
+    engine_kwargs: dict[str, object] = {
+        "pool_pre_ping": True,
+        "future": True,
+    }
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+    else:
+        # Neon Free suspends idle compute after ~5 minutes; recycle pooled connections
+        # below that window and enforce bounded connection/checkout timeouts.
+        connect_args["connect_timeout"] = 10
+        engine_kwargs["pool_recycle"] = 240
+        engine_kwargs["pool_timeout"] = 15
+        engine_kwargs["pool_size"] = 5
+        engine_kwargs["max_overflow"] = 5
 
     engine = create_engine(
         url,
-        pool_pre_ping=True,
-        future=True,
         connect_args=connect_args,
+        **engine_kwargs,
     )
 
     if url.startswith("sqlite"):

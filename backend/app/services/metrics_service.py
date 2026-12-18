@@ -56,7 +56,7 @@ def get_models_info(db: Session, registry: ModelRegistry) -> ModelsInfoResponse:
 
     return ModelsInfoResponse(
         selected_model=selected_model,
-        supported_models=list(SUPPORTED_MODELS),
+        supported_models=list(registry.enabled_models),
         supported_horizons=list(HORIZONS),
         models=families,
     )

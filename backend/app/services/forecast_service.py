@@ -61,12 +61,22 @@ def generate_forecast(
     """Build features, run 24-horizon inference, and atomically persist the forecast run."""
     selected_model = get_selected_model_name(db)
     if requested_model == "auto":
-        model_name = selected_model
+        model_name = (
+            selected_model
+            if selected_model in registry.enabled_models
+            else registry.enabled_models[0]
+        )
     elif requested_model in SUPPORTED_MODELS:
         model_name = requested_model
     else:
         raise InvalidModelError(
             f"Unsupported model '{requested_model}'. Expected 'auto' or one of {SUPPORTED_MODELS}."
+        )
+
+    if model_name not in registry.enabled_models:
+        raise InvalidModelError(
+            f"Model '{model_name}' is disabled in this deployment. "
+            f"Enabled models: {', '.join(registry.enabled_models)}."
         )
 
     origin = forecast_origin or get_latest_valid_observation(db).timestamp

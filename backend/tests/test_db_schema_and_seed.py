@@ -153,3 +153,15 @@ def test_constraints_and_cascade_delete(tmp_path: Path) -> None:
         assert session.scalar(select(func.count()).select_from(ForecastPoint)) == 0
 
     engine.dispose()
+
+
+def test_postgres_engine_pool_resilience_settings() -> None:
+    pg_engine = create_db_engine("postgresql+psycopg://powerpulse:secret@localhost:5432/powerpulse?sslmode=require")
+    try:
+        assert pg_engine.pool._pre_ping is True
+        assert pg_engine.pool._recycle == 240
+        assert pg_engine.pool._timeout == 15
+        assert pg_engine.pool.size() == 5
+        assert pg_engine.pool._max_overflow == 5
+    finally:
+        pg_engine.dispose()

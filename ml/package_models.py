@@ -12,18 +12,31 @@ import tempfile
 from pathlib import Path
 
 MODEL_FAMILIES = ("GradientBoosting", "RandomForest")
+ARCHIVE_PROFILES = ("full", "gb-only")
 HORIZONS = tuple(range(1, 25))
 DEFAULT_VERSION = "v1"
 
 
-def expected_artifact_filenames() -> list[str]:
-    """Return the sorted list of all 96 expected model and metadata filenames."""
+def expected_artifact_filenames(profile: str = "full") -> list[str]:
+    """Return the sorted list of expected model and metadata filenames for a profile."""
+    if profile not in ARCHIVE_PROFILES:
+        raise ValueError(f"Unsupported profile '{profile}'. Expected one of {ARCHIVE_PROFILES}.")
+    binary_families = MODEL_FAMILIES if profile == "full" else ("GradientBoosting",)
     names: list[str] = []
     for family in MODEL_FAMILIES:
+        include_binary = family in binary_families
         for horizon in HORIZONS:
-            names.append(f"{family}_horizon_{horizon}h.joblib")
+            if include_binary:
+                names.append(f"{family}_horizon_{horizon}h.joblib")
             names.append(f"{family}_horizon_{horizon}h_meta.json")
     return sorted(names)
+
+
+def archive_stem(version: str = DEFAULT_VERSION, profile: str = "full") -> str:
+    """Return deterministic archive stem for full or gb-only artifact profiles."""
+    if profile not in ARCHIVE_PROFILES:
+        raise ValueError(f"Unsupported profile '{profile}'. Expected one of {ARCHIVE_PROFILES}.")
+    return f"ml-models-{version}" if profile == "full" else f"ml-models-gb-{version}"
 
 
 def sha256_file(path: Path) -> str:
@@ -35,22 +48,29 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_archive(models_dir: Path, output_dir: Path, version: str = DEFAULT_VERSION) -> dict[str, object]:
-    """Package all 96 artifacts into a reproducible .tar.gz with SHA-256 and manifest."""
-    expected_names = expected_artifact_filenames()
-    actual_names = sorted(p.name for p in models_dir.iterdir() if p.is_file())
-    if actual_names != expected_names:
-        missing = sorted(set(expected_names) - set(actual_names))
-        extra = sorted(set(actual_names) - set(expected_names))
-        raise RuntimeError(
-            f"Model directory mismatch in {models_dir}: missing={missing}, extra={extra}"
-        )
+def build_archive(
+    models_dir: Path,
+    output_dir: Path,
+    version: str = DEFAULT_VERSION,
+    profile: str = "full",
+) -> dict[str, object]:
+    """Package expected artifacts into a reproducible .tar.gz with SHA-256 and manifest."""
+    expected_names = expected_artifact_filenames(profile)
+    actual_names = {p.name for p in models_dir.iterdir() if p.is_file()}
+    missing = sorted(set(expected_names) - actual_names)
+    if missing:
+        raise RuntimeError(f"Missing required model artifacts in {models_dir}: {missing}")
+    if profile == "full":
+        extra = sorted(actual_names - set(expected_names))
+        if extra:
+            raise RuntimeError(f"Model directory mismatch in {models_dir}: extra={extra}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive_name = f"ml-models-{version}.tar.gz"
+    stem = archive_stem(version, profile)
+    archive_name = f"{stem}.tar.gz"
     archive_path = output_dir / archive_name
     sha_path = output_dir / f"{archive_name}.sha256"
-    manifest_path = output_dir / f"ml-models-{version}-manifest.json"
+    manifest_path = output_dir / f"{stem}-manifest.json"
 
     manifest_files: list[dict[str, object]] = []
     with archive_path.open("wb") as raw_out:
@@ -85,6 +105,7 @@ def build_archive(models_dir: Path, output_dir: Path, version: str = DEFAULT_VER
 
     manifest = {
         "version": version,
+        "profile": profile,
         "archive_filename": archive_name,
         "archive_size_bytes": archive_size,
         "archive_sha256": archive_sha256,
@@ -99,8 +120,16 @@ def build_archive(models_dir: Path, output_dir: Path, version: str = DEFAULT_VER
     return manifest
 
 
-def verify_archive(archive_path: Path, sha_path: Path, manifest_path: Path) -> dict[str, object]:
-    """Verify archive SHA-256, extract into a temp dir, and validate all 96 files against manifest."""
+def verify_archive(
+    archive_path: Path,
+    sha_path: Path,
+    manifest_path: Path,
+    profile: str = "full",
+) -> dict[str, object]:
+    """Verify archive SHA-256, extract into a temp dir, and validate all expected files against manifest."""
+    expected_names = expected_artifact_filenames(profile)
+    expected_count = len(expected_names)
+
     expected_sha_line = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
     actual_archive_sha = sha256_file(archive_path).lower()
     if actual_archive_sha != expected_sha_line:
@@ -111,24 +140,30 @@ def verify_archive(archive_path: Path, sha_path: Path, manifest_path: Path) -> d
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["archive_sha256"].lower() != actual_archive_sha:
         raise RuntimeError("Manifest archive_sha256 does not match archive file.")
+    if manifest.get("profile", "full") != profile:
+        raise RuntimeError(
+            f"Manifest profile mismatch: expected '{profile}', got '{manifest.get('profile')}'."
+        )
 
     expected_files = {item["filename"]: item for item in manifest["files"]}
-    if len(expected_files) != 96:
-        raise RuntimeError(f"Expected 96 files in manifest, got {len(expected_files)}")
+    if len(expected_files) != expected_count or sorted(expected_files.keys()) != expected_names:
+        raise RuntimeError(
+            f"Expected {expected_count} files for profile '{profile}' in manifest, got {len(expected_files)}"
+        )
 
     temp_dir = Path(tempfile.mkdtemp(prefix="powerpulse_verify_"))
     try:
         with tarfile.open(archive_path, mode="r:gz") as tar:
             members = tar.getmembers()
-            if len(members) != 96:
-                raise RuntimeError(f"Expected 96 tar members, got {len(members)}")
+            if len(members) != expected_count:
+                raise RuntimeError(f"Expected {expected_count} tar members, got {len(members)}")
             for member in members:
                 if not member.isfile() or "/" in member.name or "\\" in member.name or member.name.startswith("."):
                     raise RuntimeError(f"Unsafe or unexpected tar member: {member.name}")
             tar.extractall(path=temp_dir, filter="data")
 
         extracted_names = sorted(p.name for p in temp_dir.iterdir() if p.is_file())
-        if extracted_names != sorted(expected_files.keys()):
+        if extracted_names != expected_names:
             raise RuntimeError("Extracted filenames do not match manifest.")
 
         for name, item in expected_files.items():
@@ -142,6 +177,7 @@ def verify_archive(archive_path: Path, sha_path: Path, manifest_path: Path) -> d
 
     return {
         "verified": True,
+        "profile": profile,
         "archive_filename": archive_path.name,
         "archive_size_bytes": archive_path.stat().st_size,
         "archive_sha256": actual_archive_sha,
@@ -154,17 +190,19 @@ def main() -> None:
     parser.add_argument("--models-dir", type=Path, default=Path("ml/models"))
     parser.add_argument("--output-dir", type=Path, default=Path("dist"))
     parser.add_argument("--version", default=DEFAULT_VERSION)
+    parser.add_argument("--profile", choices=ARCHIVE_PROFILES, default="full")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
 
-    archive_path = args.output_dir / f"ml-models-{args.version}.tar.gz"
-    sha_path = args.output_dir / f"ml-models-{args.version}.tar.gz.sha256"
-    manifest_path = args.output_dir / f"ml-models-{args.version}-manifest.json"
+    stem = archive_stem(args.version, args.profile)
+    archive_path = args.output_dir / f"{stem}.tar.gz"
+    sha_path = args.output_dir / f"{stem}.tar.gz.sha256"
+    manifest_path = args.output_dir / f"{stem}-manifest.json"
 
     if not args.verify_only:
-        build_archive(args.models_dir, args.output_dir, args.version)
+        build_archive(args.models_dir, args.output_dir, args.version, args.profile)
 
-    result = verify_archive(archive_path, sha_path, manifest_path)
+    result = verify_archive(archive_path, sha_path, manifest_path, args.profile)
     print(json.dumps(result, indent=2))
 
 
