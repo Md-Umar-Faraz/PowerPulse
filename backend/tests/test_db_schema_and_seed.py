@@ -155,8 +155,9 @@ def test_constraints_and_cascade_delete(tmp_path: Path) -> None:
     engine.dispose()
 
 
-def test_postgres_engine_pool_resilience_settings() -> None:
-    pg_engine = create_db_engine("postgresql+psycopg://powerpulse:secret@localhost:5432/powerpulse?sslmode=require")
+def test_postgres_engine_pool_resilience_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    pg_url = "postgresql+psycopg://powerpulse:secret@localhost:5432/powerpulse?sslmode=require"
+    pg_engine = create_db_engine(pg_url)
     try:
         assert pg_engine.pool._pre_ping is True
         assert pg_engine.pool._recycle == 240
@@ -165,3 +166,36 @@ def test_postgres_engine_pool_resilience_settings() -> None:
         assert pg_engine.pool._max_overflow == 5
     finally:
         pg_engine.dispose()
+
+    # Verify default leaves prepare_threshold unset, while DB_DISABLE_PREPARED_STATEMENTS sets None
+    import app.db.session as session_mod
+    from app.core.config import get_settings
+
+    captured_calls: list[dict[str, object]] = []
+    real_create_engine = session_mod.create_engine
+
+    def _capturing_create_engine(url: str, **kwargs):
+        captured_calls.append({"url": url, **kwargs})
+        return real_create_engine(url, **kwargs)
+
+    monkeypatch.setattr(session_mod, "create_engine", _capturing_create_engine)
+    monkeypatch.delenv("DB_DISABLE_PREPARED_STATEMENTS", raising=False)
+    get_settings.cache_clear()
+    try:
+        e_default = session_mod.create_db_engine(pg_url)
+        e_default.dispose()
+        assert "prepare_threshold" not in captured_calls[-1]["connect_args"]
+        assert captured_calls[-1]["connect_args"]["connect_timeout"] == 10
+
+        monkeypatch.setenv("DB_DISABLE_PREPARED_STATEMENTS", "true")
+        get_settings.cache_clear()
+        e_neon = session_mod.create_db_engine(pg_url)
+        e_neon.dispose()
+        assert captured_calls[-1]["connect_args"]["prepare_threshold"] is None
+        assert captured_calls[-1]["connect_args"]["connect_timeout"] == 10
+        assert captured_calls[-1]["pool_pre_ping"] is True
+        assert captured_calls[-1]["pool_recycle"] == 240
+        assert captured_calls[-1]["pool_size"] == 5
+        assert captured_calls[-1]["max_overflow"] == 5
+    finally:
+        get_settings.cache_clear()

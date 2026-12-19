@@ -1,16 +1,21 @@
 """FastAPI application factory, lifespan management, security middleware, and logging."""
 
 import logging
+import mimetypes
 import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.v1.health import router as health_router
@@ -30,6 +35,152 @@ from app.ml.model_registry import ModelRegistry
 
 logger = logging.getLogger("powerpulse.api")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_SPA_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self';"
+)
+
+mimetypes.add_type("font/woff", ".woff")
+mimetypes.add_type("font/woff2", ".woff2")
+
+
+class _ImmutableAssetsStaticFiles(StaticFiles):
+    """Serve hashed Vite bundle assets with one-year immutable caching."""
+
+    def file_response(self, *args, **kwargs):  # type: ignore[override]
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+def _resolve_safe_spa_target(
+    dist_root: Path,
+    index_file: Path,
+    *,
+    full_path: str,
+    raw_path: bytes,
+    api_prefix: str,
+    is_prod: bool,
+) -> Path:
+    """Resolve SPA route or static root file strictly inside dist_root, else raise 404."""
+    lowered_raw = raw_path.lower()
+    if (
+        "\x00" in full_path
+        or "\\" in full_path
+        or b"\x00" in raw_path
+        or b"%00" in lowered_raw
+        or b"%5c" in lowered_raw
+        or b".." in lowered_raw
+        or b"%2e%2e" in lowered_raw
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    clean = full_path.lstrip("/")
+    if (
+        clean == "api"
+        or clean.startswith("api/")
+        or (api_prefix and (clean == api_prefix or clean.startswith(f"{api_prefix}/")))
+        or clean == "health"
+        or clean.startswith("health/")
+        or clean == "assets"
+        or clean.startswith("assets/")
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    if is_prod and (
+        clean in {"docs", "redoc", "openapi.json"}
+        or clean.startswith(("docs/", "redoc/"))
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    segments = [seg for seg in clean.split("/") if seg != ""]
+    if any(seg in {".", ".."} or seg.startswith(".") for seg in segments):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    if not segments:
+        return index_file
+
+    current = dist_root
+    for seg in segments:
+        current = current / seg
+        if current.is_symlink():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    resolved = current.resolve(strict=False)
+    if not resolved.is_relative_to(dist_root):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    if resolved.is_file():
+        return resolved
+
+    if Path(segments[-1]).suffix:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    return index_file
+
+
+def _configure_frontend_spa(
+    app: FastAPI,
+    settings: Settings,
+    *,
+    is_prod: bool,
+) -> None:
+    """Mount hashed /assets and register last-priority SPA fallback when enabled."""
+    dist_root = settings.FRONTEND_DIST_DIR.resolve()
+    index_file = dist_root / "index.html"
+    if not dist_root.is_dir() or not index_file.is_file() or index_file.is_symlink():
+        raise RuntimeError(
+            f"SERVE_FRONTEND_DIST=True requires a valid frontend dist index.html in: {dist_root}"
+        )
+
+    assets_dir = dist_root / "assets"
+    if assets_dir.is_dir() and not assets_dir.is_symlink():
+        app.mount(
+            "/assets",
+            _ImmutableAssetsStaticFiles(directory=str(assets_dir.resolve()), check_dir=False),
+            name="frontend_assets",
+        )
+
+    api_prefix = settings.API_V1_PREFIX.strip("/")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def spa_not_found_fallback(
+        request: Request, exc: StarletteHTTPException
+    ):
+        """Serve SPA fallback on unmatched GET/HEAD 404s while keeping API/health/asset 404s and 405s intact."""
+        if (
+            exc.status_code != status.HTTP_404_NOT_FOUND
+            or request.method not in ("GET", "HEAD")
+            or request.scope.get("route") is not None
+        ):
+            return await http_exception_handler(request, exc)
+
+        try:
+            target = _resolve_safe_spa_target(
+                dist_root,
+                index_file,
+                full_path=request.url.path,
+                raw_path=request.scope.get("raw_path", b""),
+                api_prefix=api_prefix,
+                is_prod=is_prod,
+            )
+        except HTTPException:
+            return await http_exception_handler(request, exc)
+
+        if target == index_file:
+            return FileResponse(
+                index_file,
+                media_type="text/html",
+                headers={"Cache-Control": "no-cache"},
+            )
+        return FileResponse(target)
 
 
 @asynccontextmanager
@@ -135,6 +286,9 @@ def create_app(
         if request.url.path.startswith("/api/v1/auth"):
             response.headers["Cache-Control"] = "no-store"
 
+        if resolved_settings.SERVE_FRONTEND_DIST:
+            response.headers["Content-Security-Policy"] = _SPA_CONTENT_SECURITY_POLICY
+
         if resolved_settings.HTTPS_ENABLED:
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
 
@@ -217,6 +371,8 @@ def create_app(
 
     app.include_router(health_router)
     app.include_router(api_v1_router, prefix=resolved_settings.API_V1_PREFIX)
+    if resolved_settings.SERVE_FRONTEND_DIST:
+        _configure_frontend_spa(app, resolved_settings, is_prod=is_prod)
     return app
 
 

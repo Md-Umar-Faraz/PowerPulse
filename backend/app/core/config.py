@@ -17,6 +17,46 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
+def normalize_database_url(value: str, *, field_name: str = "DATABASE_URL") -> str:
+    """Normalize PostgreSQL URLs to postgresql+psycopg:// without exposing credentials on error."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty connection string.")
+
+    raw = value.strip()
+    if (
+        raw.startswith("sqlite:///")
+        or raw.startswith("sqlite:///:memory:")
+        or raw == "sqlite://"
+        or raw.startswith("sqlite+pysqlite:///")
+        or raw.startswith("sqlite+pysqlite:///:memory:")
+    ):
+        return raw
+
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        raise ValueError(f"{field_name} is malformed.") from None
+
+    if parsed.scheme in {"postgres", "postgresql"}:
+        normalized = "postgresql+psycopg://" + raw.split("://", 1)[1]
+    elif parsed.scheme == "postgresql+psycopg":
+        normalized = raw
+    else:
+        raise ValueError(
+            f"{field_name} must use 'postgres://', 'postgresql://', or 'postgresql+psycopg://' (or 'sqlite://' for tests)."
+        )
+
+    try:
+        norm_parsed = urlsplit(normalized)
+        _ = norm_parsed.port
+    except ValueError:
+        raise ValueError(f"{field_name} specifies an invalid port.") from None
+
+    if not norm_parsed.hostname or not norm_parsed.path.strip("/"):
+        raise ValueError(f"{field_name} must specify a valid PostgreSQL host and database name.")
+    return normalized
+
+
 class Settings(BaseSettings):
     """Runtime settings for the PowerPulse backend."""
 
@@ -34,9 +74,12 @@ class Settings(BaseSettings):
     ENVIRONMENT: Literal["development", "test", "production"] = "development"
 
     DATABASE_URL: str = "postgresql+psycopg://powerpulse:powerpulse@localhost:5432/powerpulse"
+    DB_DISABLE_PREPARED_STATEMENTS: bool = False
 
     DATA_PROCESSED_DIR: Path = PROJECT_ROOT / "data" / "processed"
     ML_MODELS_DIR: Path = PROJECT_ROOT / "ml" / "models"
+    SERVE_FRONTEND_DIST: bool = False
+    FRONTEND_DIST_DIR: Path = PROJECT_ROOT / "frontend" / "dist"
 
     DEFAULT_MODEL: Literal["auto", "GradientBoosting", "RandomForest"] = "auto"
     ENABLED_FORECAST_MODELS: Annotated[list[str], NoDecode] = [
@@ -92,27 +135,7 @@ class Settings(BaseSettings):
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("DATABASE_URL must be a non-empty connection string.")
-
-        raw = value.strip()
-        if raw.startswith("sqlite:///") or raw.startswith("sqlite:///:memory:") or raw == "sqlite://":
-            return raw
-
-        parsed = urlsplit(raw)
-        if parsed.scheme in {"postgres", "postgresql"}:
-            normalized = "postgresql+psycopg://" + raw.split("://", 1)[1]
-        elif parsed.scheme == "postgresql+psycopg":
-            normalized = raw
-        else:
-            raise ValueError(
-                "DATABASE_URL must use 'postgres://', 'postgresql://', or 'postgresql+psycopg://' (or 'sqlite://' for tests)."
-            )
-
-        norm_parsed = urlsplit(normalized)
-        if not norm_parsed.hostname or not norm_parsed.path.strip("/"):
-            raise ValueError("DATABASE_URL must specify a valid PostgreSQL host and database name.")
-        return normalized
+        return normalize_database_url(value, field_name="DATABASE_URL")
 
     @field_validator("ENABLED_FORECAST_MODELS", mode="before")
     @classmethod
@@ -162,7 +185,7 @@ class Settings(BaseSettings):
             validated.append(str(net))
         return validated
 
-    @field_validator("DATA_PROCESSED_DIR", "ML_MODELS_DIR", mode="before")
+    @field_validator("DATA_PROCESSED_DIR", "ML_MODELS_DIR", "FRONTEND_DIST_DIR", mode="before")
     @classmethod
     def _resolve_path(cls, value: str | Path) -> Path:
         path = Path(value)

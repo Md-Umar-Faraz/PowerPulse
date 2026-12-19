@@ -8,7 +8,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_database_url
 from app.db.base import Base
 import app.db.models  # noqa: F401  Register all ORM tables
 
@@ -22,7 +22,11 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    return os.getenv("ALEMBIC_DATABASE_URL") or get_settings().DATABASE_URL
+    """Return normalized Alembic target database URL from ALEMBIC_DATABASE_URL or settings."""
+    raw_alembic_url = os.getenv("ALEMBIC_DATABASE_URL")
+    if raw_alembic_url is not None and raw_alembic_url != "":
+        return normalize_database_url(raw_alembic_url, field_name="ALEMBIC_DATABASE_URL")
+    return get_settings().DATABASE_URL
 
 
 def run_migrations_offline() -> None:

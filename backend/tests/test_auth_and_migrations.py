@@ -320,6 +320,114 @@ def test_alembic_resolves_script_location_from_any_cwd(
     eng.dispose()
 
 
+def test_alembic_database_url_normalization_and_secret_safety(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ALEMBIC_DATABASE_URL normalizes postgres/postgresql URLs without leaking secrets."""
+    import importlib.util
+    import alembic.context as alembic_ctx
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    env_path = backend_dir / "alembic" / "env.py"
+
+    # Load env.py helper directly without invoking Alembic runtime context
+    monkeypatch.setattr(alembic_ctx, "is_offline_mode", lambda: True)
+    monkeypatch.setattr(alembic_ctx, "configure", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        alembic_ctx,
+        "begin_transaction",
+        lambda: type("_NoopCtx", (), {"__enter__": lambda s: None, "__exit__": lambda s, *a: False})(),
+    )
+    monkeypatch.setattr(alembic_ctx, "run_migrations", lambda: None)
+
+    class _MockConfig:
+        config_file_name = None
+        config_ini_section = "alembic"
+
+        def get_section(self, _name: str, _default: dict[str, object]) -> dict[str, object]:
+            return {}
+
+    monkeypatch.setattr(alembic_ctx, "config", _MockConfig(), raising=False)
+
+    spec = importlib.util.spec_from_file_location("test_alembic_env_mod", env_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setenv(
+        "ALEMBIC_DATABASE_URL",
+        "postgres://direct_user:TopSecret99@ep-direct.neon.tech/neondb?sslmode=require",
+    )
+    assert (
+        mod.get_database_url()
+        == "postgresql+psycopg://direct_user:TopSecret99@ep-direct.neon.tech/neondb?sslmode=require"
+    )
+
+    monkeypatch.setenv(
+        "ALEMBIC_DATABASE_URL",
+        "postgresql://direct_user:TopSecret99@ep-direct.neon.tech:5432/neondb?sslmode=require",
+    )
+    assert (
+        mod.get_database_url()
+        == "postgresql+psycopg://direct_user:TopSecret99@ep-direct.neon.tech:5432/neondb?sslmode=require"
+    )
+
+    # Verify already-driver-qualified URL + URL-encoded credentials (%40) + query/SSL preservation
+    driver_url = (
+        "postgresql+psycopg://direct_user:Top%40Secret99@ep-direct.neon.tech:5432/neondb"
+        "?sslmode=require&connect_timeout=10"
+    )
+    monkeypatch.setenv("ALEMBIC_DATABASE_URL", driver_url)
+    assert mod.get_database_url() == driver_url
+
+    encoded_postgres_url = "postgres://direct_user:Top%40Secret99@ep-direct.neon.tech/neondb?sslmode=require&channel_binding=require"
+    monkeypatch.setenv("ALEMBIC_DATABASE_URL", encoded_postgres_url)
+    assert (
+        mod.get_database_url()
+        == "postgresql+psycopg://direct_user:Top%40Secret99@ep-direct.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+
+    # Confirm Alembic online mode retains pool.NullPool and preserves URL-encoded %40 credentials cleanly
+    from sqlalchemy import pool as sa_pool
+
+    captured_engine_args: list[dict[str, object]] = []
+
+    class _DummyConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _DummyEngine:
+        def connect(self):
+            return _DummyConn()
+
+    def _fake_engine_from_config(section, *, prefix, poolclass, **_kwargs):
+        captured_engine_args.append({"url": section["sqlalchemy.url"], "prefix": prefix, "poolclass": poolclass})
+        return _DummyEngine()
+
+    monkeypatch.setattr(mod, "engine_from_config", _fake_engine_from_config)
+    mod.run_migrations_online()
+    assert captured_engine_args[-1]["poolclass"] is sa_pool.NullPool
+    assert captured_engine_args[-1]["url"] == (
+        "postgresql+psycopg://direct_user:Top%40Secret99@ep-direct.neon.tech/neondb"
+        "?sslmode=require&channel_binding=require"
+    )
+
+    for bad_url in (
+        "   ",
+        "mysql://direct_user:Top%40Secret99@ep-direct.neon.tech:3306/neondb",
+        "postgresql://direct_user:Top%40Secret99@ep-direct.neon.tech:badport/neondb",
+        "postgres://direct_user:Top%40Secret99@ep-direct.neon.tech/",
+    ):
+        monkeypatch.setenv("ALEMBIC_DATABASE_URL", bad_url)
+        with pytest.raises(ValueError) as exc_info:
+            mod.get_database_url()
+        assert "Top%40Secret99" not in str(exc_info.value)
+        assert "direct_user" not in str(exc_info.value)
+
+
 def _yield_sess(engine):
     with Session(engine) as session:
         yield session

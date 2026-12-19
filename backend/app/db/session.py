@@ -9,7 +9,11 @@ from app.core.config import get_settings
 from app.db.base import Base
 
 
-def create_db_engine(database_url: str | None = None) -> Engine:
+def create_db_engine(
+    database_url: str | None = None,
+    *,
+    disable_prepared_statements: bool | None = None,
+) -> Engine:
     """Create a SQLAlchemy engine for PostgreSQL (or SQLite in local tests)."""
     url = database_url or get_settings().DATABASE_URL
     connect_args: dict[str, object] = {}
@@ -20,9 +24,17 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     else:
+        should_disable_prepared = (
+            get_settings().DB_DISABLE_PREPARED_STATEMENTS
+            if disable_prepared_statements is None
+            else disable_prepared_statements
+        )
         # Neon Free suspends idle compute after ~5 minutes; recycle pooled connections
         # below that window and enforce bounded connection/checkout timeouts.
         connect_args["connect_timeout"] = 10
+        if should_disable_prepared:
+            # Optional PgBouncer transaction-pooling compatibility for Neon -pooler hosts.
+            connect_args["prepare_threshold"] = None
         engine_kwargs["pool_recycle"] = 240
         engine_kwargs["pool_timeout"] = 15
         engine_kwargs["pool_size"] = 5
