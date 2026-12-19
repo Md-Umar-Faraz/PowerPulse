@@ -26,6 +26,7 @@ def _make_prod_settings(**overrides) -> Settings:
         PRELOAD_GRADIENT_BOOSTING=True,
         RF_CACHE_MAX_SIZE=2,
         JWT_SECRET_KEY="phase13-4-prod-jwt-secret-key-at-least-32-bytes",
+        LOGIN_THROTTLE_SECRET="phase13-4-prod-throttle-secret-at-least-32-bytes",
         COOKIE_SECURE=True,
         HTTPS_ENABLED=True,
         COOKIE_SAMESITE="lax",

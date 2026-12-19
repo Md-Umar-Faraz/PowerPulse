@@ -1,5 +1,6 @@
 """Application settings loaded from environment variables."""
 
+import hmac
 import ipaddress
 import json
 import secrets
@@ -47,6 +48,7 @@ class Settings(BaseSettings):
 
     # Authentication & JWT Settings
     JWT_SECRET_KEY: str = ""
+    LOGIN_THROTTLE_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=120)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=90)
@@ -59,6 +61,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_AUTH_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
     RATE_LIMIT_REGISTER_MAX: int = Field(default=5, ge=1, le=1000)
     RATE_LIMIT_LOGIN_MAX: int = Field(default=10, ge=1, le=1000)
+    RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_LOGIN_ACCOUNT_MAX: int = Field(default=5, ge=1, le=1000)
     RATE_LIMIT_REFRESH_MAX: int = Field(default=30, ge=1, le=1000)
     RATE_LIMIT_FORECAST_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
     RATE_LIMIT_FORECAST_MAX: int = Field(default=20, ge=1, le=1000)
@@ -179,6 +183,8 @@ class Settings(BaseSettings):
             # Ephemeral per-process fallback for local tests only
             self.JWT_SECRET_KEY = secrets.token_urlsafe(32)
 
+        self._validate_login_throttle_secret()
+
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             raise ValueError("COOKIE_SECURE must be True when COOKIE_SAMESITE is 'none'.")
 
@@ -196,6 +202,43 @@ class Settings(BaseSettings):
             self._validate_production_origins(self.CSRF_TRUSTED_ORIGINS, "CSRF_TRUSTED_ORIGINS")
             self._validate_production_hosts(self.ALLOWED_HOSTS)
         return self
+
+    def _validate_login_throttle_secret(self) -> None:
+        cleaned = self.LOGIN_THROTTLE_SECRET.strip()
+        if self.ENVIRONMENT != "production":
+            if not cleaned:
+                # Ephemeral per-process fallback for local development and tests only
+                self.LOGIN_THROTTLE_SECRET = secrets.token_urlsafe(32)
+            return
+
+        if not cleaned:
+            raise ValueError("LOGIN_THROTTLE_SECRET must be explicitly set in production.")
+        if len(cleaned) < 32:
+            raise ValueError("LOGIN_THROTTLE_SECRET must be at least 32 characters in production.")
+
+        lowered = cleaned.lower()
+        weak_markers = (
+            "change_me",
+            "changeme",
+            "replace_with",
+            "dev-only",
+            "test-only",
+            "insecure",
+            "placeholder",
+            "default",
+            "password",
+        )
+        if any(marker in lowered for marker in weak_markers) or len(set(cleaned)) < 8:
+            raise ValueError(
+                "LOGIN_THROTTLE_SECRET must be a strong non-placeholder secret in production."
+            )
+        if hmac.compare_digest(
+            cleaned.encode("utf-8"),
+            self.JWT_SECRET_KEY.strip().encode("utf-8"),
+        ):
+            raise ValueError(
+                "LOGIN_THROTTLE_SECRET must be distinct from JWT_SECRET_KEY in production."
+            )
 
     @staticmethod
     def _validate_production_origins(origins: list[str], field_name: str) -> None:

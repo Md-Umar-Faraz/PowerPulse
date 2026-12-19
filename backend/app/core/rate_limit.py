@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import math
 import threading
 import time
 from collections import defaultdict, deque
+from typing import Any
 
 from fastapi import Request, Response
 
@@ -17,6 +20,46 @@ from app.core.exceptions import PowerPulseError
 class RateLimitExceededError(PowerPulseError):
     status_code = 429
     code = "rate_limit_exceeded"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        code: str | None = None,
+        details: dict[str, Any] | None = None,
+        rate_limit_headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            code=code,
+            details=details,
+        )
+        self.rate_limit_headers: dict[str, str] = dict(rate_limit_headers or {})
+
+
+_LOGIN_THROTTLE_HMAC_CONTEXT = b"powerpulse:auth:login-account-throttle:v1"
+
+
+def derive_login_throttle_key(secret: str) -> bytes:
+    """Derive a domain-separated 32-byte HMAC key from LOGIN_THROTTLE_SECRET."""
+    return hmac.new(
+        secret.encode("utf-8"),
+        _LOGIN_THROTTLE_HMAC_CONTEXT,
+        hashlib.sha256,
+    ).digest()
+
+
+def compute_login_account_bucket_key(email: str, secret: str) -> str:
+    """Compute a non-reversible HMAC-SHA256 bucket key for a normalized email."""
+    normalized = email.strip().lower()
+    derived_key = derive_login_throttle_key(secret)
+    return hmac.new(
+        derived_key,
+        normalized.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def _ip_in_cidrs(ip_str: str, cidrs: list[str]) -> bool:
@@ -117,6 +160,11 @@ class SlidingWindowRateLimiter:
                 raise RateLimitExceededError(
                     f"Rate limit exceeded. Please retry after {retry_after} second(s).",
                     details={"retry_after_seconds": retry_after, "scope": scope},
+                    rate_limit_headers=build_rate_limit_headers(
+                        limit=max_requests,
+                        remaining=0,
+                        reset_seconds=retry_after,
+                    ),
                 )
 
             dq.append(now)
@@ -125,13 +173,91 @@ class SlidingWindowRateLimiter:
             return remaining, reset_after
 
 
+RATE_LIMIT_HEADER_NAMES: tuple[str, str, str] = (
+    "X-RateLimit-Limit",
+    "X-RateLimit-Remaining",
+    "X-RateLimit-Reset",
+)
+
+
+def build_rate_limit_headers(
+    *,
+    limit: int,
+    remaining: int,
+    reset_seconds: int,
+) -> dict[str, str]:
+    """Build standard X-RateLimit-* response headers."""
+    return {
+        "X-RateLimit-Limit": str(limit),
+        "X-RateLimit-Remaining": str(remaining),
+        "X-RateLimit-Reset": str(reset_seconds),
+    }
+
+
+def _rate_limit_priority(
+    *, limit: int, remaining: int, reset_seconds: int
+) -> tuple[int, int, int]:
+    """Sort key picking tighter remaining first, then longer active reset, then lower limit."""
+    return (remaining, -reset_seconds, limit)
+
+
+def get_preserved_rate_limit_headers(request: Request) -> dict[str, str]:
+    """Return preserved X-RateLimit-* headers recorded for this request, if any."""
+    recorded = getattr(request.state, "rate_limit_headers", None)
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        name: str(recorded[name])
+        for name in RATE_LIMIT_HEADER_NAMES
+        if name in recorded and recorded[name] is not None
+    }
+
+
 def apply_rate_limit_headers(
     response: Response,
     *,
     limit: int,
     remaining: int,
     reset_seconds: int,
+    request: Request | None = None,
 ) -> None:
-    response.headers["X-RateLimit-Limit"] = str(limit)
-    response.headers["X-RateLimit-Remaining"] = str(remaining)
-    response.headers["X-RateLimit-Reset"] = str(reset_seconds)
+    """Apply effective tighter rate-limit headers to response and request state."""
+    candidate_priority = _rate_limit_priority(
+        limit=limit,
+        remaining=remaining,
+        reset_seconds=reset_seconds,
+    )
+    existing_priority: tuple[int, int, int] | None = None
+    existing_raw_limit = response.headers.get("X-RateLimit-Limit")
+    existing_raw_remaining = response.headers.get("X-RateLimit-Remaining")
+    existing_raw_reset = response.headers.get("X-RateLimit-Reset")
+    if (
+        existing_raw_limit is not None
+        and existing_raw_remaining is not None
+        and existing_raw_reset is not None
+    ):
+        try:
+            existing_priority = _rate_limit_priority(
+                limit=int(existing_raw_limit),
+                remaining=int(existing_raw_remaining),
+                reset_seconds=int(existing_raw_reset),
+            )
+        except ValueError:
+            existing_priority = None
+
+    if existing_priority is not None and existing_priority <= candidate_priority:
+        if request is not None and not hasattr(request.state, "rate_limit_headers"):
+            request.state.rate_limit_headers = {
+                name: response.headers[name] for name in RATE_LIMIT_HEADER_NAMES
+            }
+        return
+
+    headers = build_rate_limit_headers(
+        limit=limit,
+        remaining=remaining,
+        reset_seconds=reset_seconds,
+    )
+    for name, value in headers.items():
+        response.headers[name] = value
+    if request is not None:
+        request.state.rate_limit_headers = dict(headers)

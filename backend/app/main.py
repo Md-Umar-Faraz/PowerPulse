@@ -18,7 +18,12 @@ from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import PowerPulseError
 from app.core.logging import configure_logging, request_id_ctx
-from app.core.rate_limit import SlidingWindowRateLimiter, get_trusted_client_ip
+from app.core.rate_limit import (
+    RateLimitExceededError,
+    SlidingWindowRateLimiter,
+    get_preserved_rate_limit_headers,
+    get_trusted_client_ip,
+)
 from app.db.session import init_db
 from app.ml.model_registry import ModelRegistry
 
@@ -149,8 +154,10 @@ def create_app(
         return response
 
     @app.exception_handler(PowerPulseError)
-    async def powerpulse_exception_handler(_request: Request, exc: PowerPulseError) -> JSONResponse:
-        headers: dict[str, str] = {}
+    async def powerpulse_exception_handler(request: Request, exc: PowerPulseError) -> JSONResponse:
+        headers: dict[str, str] = get_preserved_rate_limit_headers(request)
+        if isinstance(exc, RateLimitExceededError) and exc.rate_limit_headers:
+            headers.update(exc.rate_limit_headers)
         if exc.status_code == 401:
             headers["WWW-Authenticate"] = "Bearer"
         if exc.status_code == 429 and "retry_after_seconds" in exc.details:

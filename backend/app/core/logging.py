@@ -22,6 +22,7 @@ SENSITIVE_KEYS = frozenset(
         "access_token",
         "refresh_token",
         "jwt_secret_key",
+        "login_throttle_secret",
         "database_url",
         "postgres_password",
     }

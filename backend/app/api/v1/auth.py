@@ -8,12 +8,14 @@ from app.api.dependencies import (
     get_app_settings,
     get_current_user,
     rate_limit_login,
+    rate_limit_login_account,
     rate_limit_refresh,
     rate_limit_register,
     verify_csrf_origin,
 )
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError
+from app.core.rate_limit import get_preserved_rate_limit_headers
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.auth import (
@@ -84,6 +86,7 @@ def login(
     payload: UserLoginRequest,
     response: Response,
     _rl: None = Depends(rate_limit_login),
+    _rl_account: None = Depends(rate_limit_login_account),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthTokenResponse:
@@ -108,9 +111,11 @@ def refresh(
     try:
         token_resp, new_raw_refresh = rotate_refresh_session(db, raw_cookie, settings)
     except AuthenticationError as exc:
+        err_headers = get_preserved_rate_limit_headers(request)
+        err_headers["WWW-Authenticate"] = "Bearer"
         err_response = JSONResponse(
             status_code=exc.status_code,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers=err_headers,
             content={
                 "error": {
                     "code": exc.code,

@@ -17,12 +17,14 @@ from app.core.exceptions import (
 from app.core.rate_limit import (
     SlidingWindowRateLimiter,
     apply_rate_limit_headers,
+    compute_login_account_bucket_key,
     get_trusted_client_ip,
 )
 from app.core.security import decode_access_token
 from app.db.models import User
 from app.db.session import get_db
 from app.ml.model_registry import ModelRegistry
+from app.schemas.auth import UserLoginRequest
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -164,6 +166,7 @@ def _enforce_ip_rate_limit(
         limit=max_requests,
         remaining=remaining,
         reset_seconds=reset_sec,
+        request=request,
     )
 
 
@@ -201,6 +204,35 @@ def rate_limit_login(
     )
 
 
+def rate_limit_login_account(
+    payload: UserLoginRequest,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_app_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
+) -> None:
+    """Enforce per-account login throttling identically for existing and nonexistent emails."""
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+    account_key = compute_login_account_bucket_key(
+        payload.email,
+        settings.LOGIN_THROTTLE_SECRET,
+    )
+    remaining, reset_sec = limiter.check_and_record(
+        scope="auth_login_account",
+        key=account_key,
+        max_requests=settings.RATE_LIMIT_LOGIN_ACCOUNT_MAX,
+        window_seconds=settings.RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS,
+    )
+    apply_rate_limit_headers(
+        response,
+        limit=settings.RATE_LIMIT_LOGIN_ACCOUNT_MAX,
+        remaining=remaining,
+        reset_seconds=reset_sec,
+        request=request,
+    )
+
+
 def rate_limit_refresh(
     request: Request,
     response: Response,
@@ -219,6 +251,7 @@ def rate_limit_refresh(
 
 
 def rate_limit_forecast(
+    request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_app_settings),
@@ -237,4 +270,5 @@ def rate_limit_forecast(
         limit=settings.RATE_LIMIT_FORECAST_MAX,
         remaining=remaining,
         reset_seconds=reset_sec,
+        request=request,
     )

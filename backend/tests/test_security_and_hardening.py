@@ -25,6 +25,7 @@ def _make_settings(**overrides) -> Settings:
         PRELOAD_GRADIENT_BOOSTING=True,
         RF_CACHE_MAX_SIZE=2,
         JWT_SECRET_KEY="test-jwt-secret-milestone-7-at-least-32-bytes",
+        LOGIN_THROTTLE_SECRET="test-login-throttle-secret-m7-at-least-32-bytes",
         RATE_LIMIT_ENABLED=True,
         RATE_LIMIT_AUTH_WINDOW_SECONDS=2,
         RATE_LIMIT_REGISTER_MAX=2,
@@ -483,12 +484,14 @@ def test_log_sanitization_redacts_sensitive_fields() -> None:
         "method": "POST",
         "authorization": "Bearer secret",
         "cookie": "powerpulse_refresh_token=abc",
+        "login_throttle_secret": "hmac-master-secret",
         "nested": {"password": "my-password", "user": "alice"},
     }
     clean = sanitize_dict(raw)
     assert clean["method"] == "POST"
     assert clean["authorization"] == "[REDACTED]"
     assert clean["cookie"] == "[REDACTED]"
+    assert clean["login_throttle_secret"] == "[REDACTED]"
     assert clean["nested"]["password"] == "[REDACTED]"
     assert clean["nested"]["user"] == "alice"
 
@@ -657,6 +660,545 @@ def test_dockerfiles_and_nginx_template_support_seed_data_and_runtime_env() -> N
         assert "proxy_pass ${BACKEND_ORIGIN}/api/;" in nginx_tpl
         assert "proxy_pass ${BACKEND_ORIGIN}/health/;" in nginx_tpl
         assert "proxy_hide_header Strict-Transport-Security;" in nginx_tpl
+
+
+def test_per_account_login_hmac_throttling_and_config_validation(
+    seeded_engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify domain-separated HMAC per-account throttling, normalization, no enumeration, and prod config checks."""
+    import hashlib
+    import logging
+    import app.services.auth_service as auth_service_mod
+    from app.core.rate_limit import compute_login_account_bucket_key, derive_login_throttle_key
+
+    # 1. Domain-separated HMAC key derivation & bucket stability
+    secret_a = "prod-throttle-secret-alpha-at-least-32-chars"
+    secret_b = "prod-throttle-secret-beta-at-least-32-chars!"
+    derived_a = derive_login_throttle_key(secret_a)
+    derived_b = derive_login_throttle_key(secret_b)
+    assert len(derived_a) == 32
+    assert derived_a == derive_login_throttle_key(secret_a)
+    assert derived_a != derived_b
+    assert derived_a != hashlib.sha256(secret_a.encode("utf-8")).digest()
+
+    key_norm_1 = compute_login_account_bucket_key("Victim@PowerPulse.Local", secret_a)
+    key_norm_2 = compute_login_account_bucket_key("  victim@powerpulse.local  ", secret_a)
+    key_other = compute_login_account_bucket_key("other@powerpulse.local", secret_a)
+    assert key_norm_1 == key_norm_2
+    assert len(key_norm_1) == 64
+    assert key_norm_1 != key_other
+    assert "victim" not in key_norm_1
+
+    # 2. Production configuration rejects missing, weak, placeholder, and JWT-reused throttle secrets
+    prod_kwargs = dict(
+        ENVIRONMENT="production",
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+        JWT_SECRET_KEY="prod-jwt-distinct-secret-at-least-32-bytes!",
+        COOKIE_SECURE=True,
+        HTTPS_ENABLED=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+        CORS_ORIGINS=["https://app.powerpulse.example"],
+        CSRF_TRUSTED_ORIGINS=["https://app.powerpulse.example"],
+        ALLOWED_HOSTS=["api.powerpulse.example", "127.0.0.1"],
+    )
+    for bad_secret in (
+        "",
+        "   ",
+        "too-short-secret",
+        "CHANGE_ME_dev_login_throttle_secret_32chars",
+        "REPLACE_WITH_LONG_RANDOM_THROTTLE_SECRET",
+        "dev-only-login-throttle-secret-replace-for-production",
+        "a" * 40,
+        prod_kwargs["JWT_SECRET_KEY"],
+    ):
+        with pytest.raises(ValueError, match="LOGIN_THROTTLE_SECRET"):
+            Settings(**prod_kwargs, LOGIN_THROTTLE_SECRET=bad_secret)
+
+    # Local dev without LOGIN_THROTTLE_SECRET gets a CSPRNG ephemeral fallback
+    monkeypatch.delenv("LOGIN_THROTTLE_SECRET", raising=False)
+    dev_fallback = Settings(_env_file=None, ENVIRONMENT="development")
+    assert len(dev_fallback.LOGIN_THROTTLE_SECRET) >= 32
+
+    # 3. Runtime enforcement: 5/60s per normalized account (existing & nonexistent equally), before password verification
+    settings = _make_settings(
+        RATE_LIMIT_LOGIN_MAX=20,
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+        RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.21.0.0/16"],
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    verify_calls = 0
+    orig_verify = auth_service_mod.verify_password
+
+    def _counting_verify(plain: str, hashed: str) -> bool:
+        nonlocal verify_calls
+        verify_calls += 1
+        return orig_verify(plain, hashed)
+
+    monkeypatch.setattr(auth_service_mod, "verify_password", _counting_verify)
+
+    existing_email = f"AcctThrottle_{uuid.uuid4().hex[:6]}@PowerPulse.Local"
+    nonexistent_email = f"GhostThrottle_{uuid.uuid4().hex[:6]}@PowerPulse.Local"
+
+    with caplog.at_level(logging.INFO):
+        with TestClient(app, raise_server_exceptions=False) as client:
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": existing_email,
+                    "full_name": "Throttle Target",
+                    "password": "TargetPass123",
+                },
+            )
+            assert reg.status_code == 201
+
+            # Attacker rotates client IP via trusted XFF across mixed case variations on existing email
+            verify_calls = 0
+            variants = [
+                existing_email.lower(),
+                existing_email.upper(),
+                f"  {existing_email}  ",
+                existing_email,
+                existing_email.lower(),
+            ]
+            for idx, variant in enumerate(variants):
+                r = client.post(
+                    "/api/v1/auth/login",
+                    json={"email": variant, "password": "WrongPassword1"},
+                    headers={"X-Forwarded-For": f"198.51.100.{10 + idx}"},
+                )
+                assert r.status_code == 401
+                assert r.json()["error"]["message"] == "Invalid email or password."
+
+            assert verify_calls == 5
+
+            # 6th attempt from yet another IP is blocked BEFORE verify_password with identical 429 + Retry-After
+            r_existing_429 = client.post(
+                "/api/v1/auth/login",
+                json={"email": existing_email.upper(), "password": "TargetPass123"},
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert r_existing_429.status_code == 429
+            assert r_existing_429.json()["error"]["code"] == "rate_limit_exceeded"
+            assert int(r_existing_429.headers["Retry-After"]) >= 1
+            assert verify_calls == 5  # Not invoked when throttled!
+
+            # Nonexistent email hits the exact same 5-attempt threshold and identical 429 response
+            verify_calls = 0
+            for idx in range(5):
+                r_ghost = client.post(
+                    "/api/v1/auth/login",
+                    json={"email": nonexistent_email if idx % 2 == 0 else nonexistent_email.lower(), "password": "Wrong123"},
+                    headers={"X-Forwarded-For": f"203.0.113.{20 + idx}"},
+                )
+                assert r_ghost.status_code == 401
+                assert r_ghost.json()["error"]["message"] == "Invalid email or password."
+
+            assert verify_calls == 5
+
+            r_ghost_429 = client.post(
+                "/api/v1/auth/login",
+                json={"email": nonexistent_email.lower(), "password": "Wrong123"},
+                headers={"X-Forwarded-For": "203.0.113.99"},
+            )
+            assert r_ghost_429.status_code == 429
+            assert r_ghost_429.json()["error"]["code"] == "rate_limit_exceeded"
+            assert int(r_ghost_429.headers["Retry-After"]) >= 1
+            assert r_ghost_429.json()["error"]["message"] == r_existing_429.json()["error"]["message"]
+            assert verify_calls == 5
+
+            # Separate independent account still logs in cleanly (unaffected by victim's throttle)
+            other_email = f"Independent_{uuid.uuid4().hex[:6]}@PowerPulse.Local"
+            assert (
+                client.post(
+                    "/api/v1/auth/register",
+                    json={"email": other_email, "full_name": "Other User", "password": "OtherPass123"},
+                    headers={"X-Forwarded-For": "198.51.100.200"},
+                ).status_code
+                == 201
+            )
+            r_other_ok = client.post(
+                "/api/v1/auth/login",
+                json={"email": other_email, "password": "OtherPass123"},
+                headers={"X-Forwarded-For": "198.51.100.200"},
+            )
+            assert r_other_ok.status_code == 200
+
+            # Per-IP limit remains independently enforced when rotating account identifiers
+            spray_app = create_app(
+                settings=_make_settings(
+                    RATE_LIMIT_LOGIN_MAX=2,
+                    RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+                    RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+                ),
+                db_engine=seeded_engine,
+            )
+            spray_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+            with TestClient(spray_app, raise_server_exceptions=False) as spray_client:
+                for i in range(2):
+                    assert (
+                        spray_client.post(
+                            "/api/v1/auth/login",
+                            json={"email": f"spray_{i}@powerpulse.local", "password": "Wrong123"},
+                        ).status_code
+                        == 401
+                    )
+                r_spray_429 = spray_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "spray_2@powerpulse.local", "password": "Wrong123"},
+                )
+                assert r_spray_429.status_code == 429
+                assert int(r_spray_429.headers["Retry-After"]) >= 1
+
+    # Confirm no raw emails appear in limiter bucket keys or emitted logs
+    bucket_blob = " ".join(app.state.rate_limiter._buckets.keys()).lower()
+    assert existing_email.lower() not in bucket_blob
+    assert nonexistent_email.lower() not in bucket_blob
+    assert other_email.lower() not in bucket_blob
+    log_blob = caplog.text.lower()
+    assert existing_email.lower() not in log_blob
+    assert nonexistent_email.lower() not in log_blob
+    assert settings.LOGIN_THROTTLE_SECRET.lower() not in log_blob
+
+
+def test_rate_limit_headers_preserved_on_errors_and_equal_remaining_reset_selection(
+    seeded_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify X-RateLimit-* preservation on 401/429 responses and equal-remaining effective quota tie-breaks."""
+    now = 1_000.0
+    monkeypatch.setattr("app.core.rate_limit.time.monotonic", lambda: now)
+
+    # 1. Equal remaining tie-break (stale IP reset=15 vs fresh account reset=60) + 401/429/CORS/security headers
+    settings = _make_settings(
+        RATE_LIMIT_LOGIN_MAX=6,
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+        RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+        RATE_LIMIT_REFRESH_MAX=4,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+        CORS_ORIGINS=["http://localhost:3000"],
+        CSRF_TRUSTED_ORIGINS=["http://localhost:3000"],
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # Unrelated 401 (/auth/me without Bearer token) must NOT receive X-RateLimit-* headers
+        r_me_401 = client.get("/api/v1/auth/me")
+        assert r_me_401.status_code == 401
+        assert r_me_401.headers.get("WWW-Authenticate") == "Bearer"
+        assert "X-RateLimit-Limit" not in r_me_401.headers
+        assert "X-RateLimit-Remaining" not in r_me_401.headers
+        assert "X-RateLimit-Reset" not in r_me_401.headers
+
+        # Seed 1 IP hit at t=1000.0 on alpha -> 401 must carry tighter account quota (5, 4, 60)
+        r_alpha_401 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "alpha_hdr@powerpulse.local", "password": "WrongPassword1"},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        assert r_alpha_401.status_code == 401
+        assert r_alpha_401.headers.get("WWW-Authenticate") == "Bearer"
+        assert r_alpha_401.headers["X-RateLimit-Limit"] == "5"
+        assert r_alpha_401.headers["X-RateLimit-Remaining"] == "4"
+        assert r_alpha_401.headers["X-RateLimit-Reset"] == "60"
+        assert r_alpha_401.headers["Cache-Control"] == "no-store"
+        assert r_alpha_401.headers["X-Content-Type-Options"] == "nosniff"
+        assert r_alpha_401.headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
+        assert r_alpha_401.json() == {
+            "error": {
+                "code": "authentication_failed",
+                "message": "Invalid email or password.",
+                "details": {},
+            }
+        }
+
+        # Advance 45s -> IP oldest timestamp resets in 15s, remaining_ip = 4 vs fresh beta remaining_acct = 4, reset_acct = 60
+        now += 45.0
+        r_equal_acct_wins = client.post(
+            "/api/v1/auth/login",
+            json={"email": "beta_hdr@powerpulse.local", "password": "WrongPassword1"},
+        )
+        assert r_equal_acct_wins.status_code == 401
+        assert r_equal_acct_wins.headers["X-RateLimit-Limit"] == "5"
+        assert r_equal_acct_wins.headers["X-RateLimit-Remaining"] == "4"
+        assert r_equal_acct_wins.headers["X-RateLimit-Reset"] == "60"
+
+        # Now IP has fewer remaining than account: hit gamma from same IP (IP 3/6 rem=3 reset=15, gamma 1/5 rem=4 reset=60)
+        r_ip_tighter = client.post(
+            "/api/v1/auth/login",
+            json={"email": "gamma_hdr@powerpulse.local", "password": "WrongPassword1"},
+        )
+        assert r_ip_tighter.status_code == 401
+        assert r_ip_tighter.headers["X-RateLimit-Limit"] == "6"
+        assert r_ip_tighter.headers["X-RateLimit-Remaining"] == "3"
+        assert r_ip_tighter.headers["X-RateLimit-Reset"] == "15"
+
+        # Account has fewer remaining than IP: fresh IP, 2nd attempt on gamma (IP rem=5, gamma rem=3)
+        now += 100.0
+        app2 = create_app(
+            settings=_make_settings(
+                RATE_LIMIT_LOGIN_MAX=10,
+                RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+                RATE_LIMIT_LOGIN_ACCOUNT_MAX=6,
+                RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+                TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+            ),
+            db_engine=seeded_engine,
+        )
+        app2.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+        with TestClient(
+            app2, client=("127.0.0.1", 50000), raise_server_exceptions=False
+        ) as client2:
+            # 1st attempt on delta from IP-A at t=now -> acct rem=5, reset=60
+            r_d1 = client2.post(
+                "/api/v1/auth/login",
+                json={"email": "delta_hdr@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": "198.51.100.1"},
+            )
+            assert r_d1.status_code == 401
+            assert r_d1.headers["X-RateLimit-Limit"] == "6"
+            assert r_d1.headers["X-RateLimit-Remaining"] == "5"
+            assert r_d1.headers["X-RateLimit-Reset"] == "60"
+
+            # Advance 45s -> delta account resets in 15s. From fresh IP-B exhaust 5 other accounts (IP-B rem=5, reset=60)
+            now += 45.0
+            for idx in range(5):
+                assert (
+                    client2.post(
+                        "/api/v1/auth/login",
+                        json={"email": f"pad_{idx}@powerpulse.local", "password": "Wrong123"},
+                        headers={"X-Forwarded-For": "198.51.100.2"},
+                    ).status_code
+                    == 401
+                )
+            # Next attempt on delta from IP-B: IP-B rem=4 (reset=60, limit=10), delta acct rem=4 (reset=15, limit=6)
+            # Longer binding window (IP-B reset=60 > delta reset=15) wins!
+            r_equal_ip_wins = client2.post(
+                "/api/v1/auth/login",
+                json={"email": "delta_hdr@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": "198.51.100.2"},
+            )
+            assert r_equal_ip_wins.status_code == 401
+            assert r_equal_ip_wins.headers["X-RateLimit-Limit"] == "10"
+            assert r_equal_ip_wins.headers["X-RateLimit-Remaining"] == "4"
+            assert r_equal_ip_wins.headers["X-RateLimit-Reset"] == "60"
+
+            # Exhaust remaining 4 attempts on delta across unique IPs, then verify account 429 headers
+            for idx in range(4):
+                assert (
+                    client2.post(
+                        "/api/v1/auth/login",
+                        json={"email": "delta_hdr@powerpulse.local", "password": "Wrong123"},
+                        headers={"X-Forwarded-For": f"198.51.100.{30 + idx}"},
+                    ).status_code
+                    == 401
+                )
+            r_acct_429 = client2.post(
+                "/api/v1/auth/login",
+                json={"email": "delta_hdr@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert r_acct_429.status_code == 429
+            assert r_acct_429.headers["X-RateLimit-Limit"] == "6"
+            assert r_acct_429.headers["X-RateLimit-Remaining"] == "0"
+            assert r_acct_429.headers["Retry-After"] == "15"
+            assert r_acct_429.headers["X-RateLimit-Reset"] == "15"
+            assert r_acct_429.headers["Cache-Control"] == "no-store"
+            assert r_acct_429.json()["error"]["code"] == "rate_limit_exceeded"
+
+        # 401 /refresh (missing cookie) preserves X-RateLimit-* + WWW-Authenticate + cookie clearing
+        r_refresh_401 = client.post(
+            "/api/v1/auth/refresh",
+            headers={"Origin": "http://localhost:3000"},
+        )
+        assert r_refresh_401.status_code == 401
+        assert r_refresh_401.headers.get("WWW-Authenticate") == "Bearer"
+        assert r_refresh_401.headers["X-RateLimit-Limit"] == "4"
+        assert r_refresh_401.headers["X-RateLimit-Remaining"] == "3"
+        assert r_refresh_401.headers["X-RateLimit-Reset"] == "60"
+        assert "powerpulse_refresh_token=" in r_refresh_401.headers.get("set-cookie", "")
+
+
+def test_per_account_login_edge_cases_ip_isolation_concurrency_and_expiry(
+    seeded_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify IP-429 and 422 skip account buckets, disable toggle works, expiry resets, and threads cannot bypass."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    # 1. IP 429 does not consume victim account bucket + 422 malformed body does not consume account bucket
+    settings = _make_settings(
+        RATE_LIMIT_LOGIN_MAX=2,
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+        RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    with TestClient(
+        app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    ) as client:
+        # Malformed login payload -> 422, must not create any auth_login_account bucket
+        r_422 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "not-an-email", "password": "x"},
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        )
+        assert r_422.status_code == 422
+        assert not any(
+            k.startswith("auth_login_account:") for k in app.state.rate_limiter._buckets
+        )
+
+        # Saturate IP 203.0.113.11 with unrelated emails, then target victim from that IP -> IP 429
+        for idx in range(2):
+            assert (
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": f"noise_{idx}@powerpulse.local", "password": "Wrong123"},
+                    headers={"X-Forwarded-For": "203.0.113.11"},
+                ).status_code
+                == 401
+            )
+        r_ip_429 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "isolated_victim@powerpulse.local", "password": "Wrong123"},
+            headers={"X-Forwarded-For": "203.0.113.11"},
+        )
+        assert r_ip_429.status_code == 429
+        assert r_ip_429.headers["X-RateLimit-Limit"] == "2"
+        assert r_ip_429.headers["X-RateLimit-Remaining"] == "0"
+        assert int(r_ip_429.headers["Retry-After"]) >= 1
+        assert r_ip_429.headers["X-RateLimit-Reset"] == r_ip_429.headers["Retry-After"]
+        # Only the 2 noise emails should have account buckets; victim's bucket was untouched
+        assert len([k for k in app.state.rate_limiter._buckets if k.startswith("auth_login_account:")]) == 2
+
+        # Victim still gets full 5 attempts from fresh IPs
+        for idx in range(5):
+            assert (
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "isolated_victim@powerpulse.local", "password": "Wrong123"},
+                    headers={"X-Forwarded-For": f"203.0.113.{50 + idx}"},
+                ).status_code
+                == 401
+            )
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "isolated_victim@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": "203.0.113.99"},
+            ).status_code
+            == 429
+        )
+
+    # 2. RATE_LIMIT_ENABLED=False disables account throttling completely
+    disabled_app = create_app(
+        settings=_make_settings(
+            RATE_LIMIT_ENABLED=False,
+            RATE_LIMIT_LOGIN_MAX=2,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=2,
+        ),
+        db_engine=seeded_engine,
+    )
+    disabled_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(disabled_app, raise_server_exceptions=False) as disabled_client:
+        for _ in range(8):
+            r_dis = disabled_client.post(
+                "/api/v1/auth/login",
+                json={"email": "disabled_rl@powerpulse.local", "password": "Wrong123"},
+            )
+            assert r_dis.status_code == 401
+            assert "X-RateLimit-Limit" not in r_dis.headers
+
+    # 3. Concurrent requests hitting the 5-attempt account cap allow exact 5 and reject excess cleanly
+    concurrent_app = create_app(
+        settings=_make_settings(
+            RATE_LIMIT_LOGIN_MAX=50,
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+            RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32"],
+        ),
+        db_engine=seeded_engine,
+    )
+    concurrent_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(
+        concurrent_app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    ) as conc_client:
+        barrier = threading.Barrier(8)
+
+        def _hit(idx: int) -> tuple[int, str | None, str | None]:
+            barrier.wait(timeout=5)
+            res = conc_client.post(
+                "/api/v1/auth/login",
+                json={"email": "concurrent_target@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": f"198.51.100.{100 + idx}"},
+            )
+            return res.status_code, res.headers.get("X-RateLimit-Remaining"), res.headers.get("Retry-After")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(_hit, range(8)))
+
+        statuses = [row[0] for row in results]
+        assert statuses.count(401) == 5
+        assert statuses.count(429) == 3
+        for code, rem, retry_after in results:
+            if code == 429:
+                assert rem == "0"
+                assert retry_after is not None and int(retry_after) >= 1
+
+    # 4. Deterministic account-window expiration recovery (no real sleep)
+    now = 5_000.0
+    monkeypatch.setattr("app.core.rate_limit.time.monotonic", lambda: now)
+    exp_app = create_app(
+        settings=_make_settings(
+            RATE_LIMIT_LOGIN_MAX=20,
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=120,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+            RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+        ),
+        db_engine=seeded_engine,
+    )
+    exp_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(exp_app, raise_server_exceptions=False) as exp_client:
+        for _ in range(5):
+            assert (
+                exp_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "expiry_target@powerpulse.local", "password": "Wrong123"},
+                ).status_code
+                == 401
+            )
+        r_locked = exp_client.post(
+            "/api/v1/auth/login",
+            json={"email": "expiry_target@powerpulse.local", "password": "Wrong123"},
+        )
+        assert r_locked.status_code == 429
+        assert r_locked.headers["X-RateLimit-Limit"] == "5"
+        assert r_locked.headers["X-RateLimit-Remaining"] == "0"
+
+        now += 61.0
+        r_recovered = exp_client.post(
+            "/api/v1/auth/login",
+            json={"email": "expiry_target@powerpulse.local", "password": "Wrong123"},
+        )
+        assert r_recovered.status_code == 401
+        assert r_recovered.headers["X-RateLimit-Limit"] == "5"
+        assert r_recovered.headers["X-RateLimit-Remaining"] == "4"
+        assert r_recovered.headers["X-RateLimit-Reset"] == "60"
 
 
 def _yield_sess(engine):
