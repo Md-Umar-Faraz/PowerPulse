@@ -243,3 +243,36 @@ def test_spa_rejects_traversal_null_bytes_symlinks_and_prod_docs(
 def _yield_sess(engine):
     with Session(engine) as session:
         yield session
+
+
+def test_single_service_production_dockerfile_settings() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile_path = repo_root / "Dockerfile"
+    if not dockerfile_path.exists():
+        pytest.skip("Root single-service Dockerfile not mounted in this test environment.")
+
+    content = dockerfile_path.read_text(encoding="utf-8")
+    for expected in (
+        "FROM node:22-alpine AS frontend-builder",
+        "FROM python:3.13-slim AS runtime",
+        "RUN npm ci",
+        'ARG VITE_API_BASE_URL=""',
+        "SERVE_FRONTEND_DIST=true",
+        "FRONTEND_DIST_DIR=/app/frontend/dist",
+        "ENABLED_FORECAST_MODELS=GradientBoosting",
+        "DB_DISABLE_PREPARED_STATEMENTS=true",
+        "ENVIRONMENT=production",
+        'ARG MODEL_ARCHIVE_PROFILE="gb-only"',
+        "USER appuser",
+        "--workers 1",
+        "--port ${PORT:-8000}",
+        "/health/live",
+        "Missing built frontend index: /app/frontend/dist/index.html",
+        "Single-service production build requires MODEL_ARCHIVE_PROFILE=gb-only.",
+        "MODEL_ARCHIVE_URL and MODEL_ARCHIVE_SHA256 build args are required.",
+    ):
+        assert expected in content
+
+    assert "chown -R appuser:appuser /app" not in content
+    for forbidden_secret_env in ("JWT_SECRET_KEY=", "LOGIN_THROTTLE_SECRET=", "DATABASE_URL="):
+        assert forbidden_secret_env not in content
