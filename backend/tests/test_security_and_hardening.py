@@ -1201,6 +1201,465 @@ def test_per_account_login_edge_cases_ip_isolation_concurrency_and_expiry(
         assert r_recovered.headers["X-RateLimit-Reset"] == "60"
 
 
+def test_render_cf_connecting_ip_disabled_by_default_and_peer_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CF-Connecting-IP must be ignored by default and only accepted from explicit internal proxy peers."""
+    from starlette.datastructures import Headers
+
+    monkeypatch.delenv("TRUST_CLOUDFLARE_RENDER_IP_HEADER", raising=False)
+    monkeypatch.delenv("TRUSTED_PROXY_CIDRS", raising=False)
+
+    # 1. Default disabled mode ignores CF-Connecting-IP for all internal/external peers
+    default_settings = _make_settings()
+    assert default_settings.TRUST_CLOUDFLARE_RENDER_IP_HEADER is False
+    for peer in ("10.1.2.3", "172.16.5.4", "192.168.1.10", "100.64.1.2", "fd00::1"):
+        req = SimpleNamespace(
+            client=SimpleNamespace(host=peer),
+            headers=Headers({"cf-connecting-ip": "198.51.100.25"}),
+        )
+        assert get_trusted_client_ip(req, default_settings) == peer
+
+    # 2. When enabled, public, loopback, link-local, multicast, unspecified, and malformed peers fail closed
+    render_settings = _make_settings(
+        TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+    )
+    disallowed_peers = (
+        "203.0.113.99",  # public/documentation test-net
+        "8.8.8.8",       # public IPv4
+        "2606:4700::1",  # public IPv6
+        "127.0.0.1",     # IPv4 loopback
+        "127.0.0.2",     # IPv4 loopback
+        "::1",           # IPv6 loopback
+        "169.254.10.20", # IPv4 link-local
+        "fe80::1",       # IPv6 link-local
+        "224.0.0.1",     # IPv4 multicast
+        "ff02::1",       # IPv6 multicast
+        "0.0.0.0",       # unspecified IPv4
+        "::",            # unspecified IPv6
+        "::ffff:10.0.0.1",  # IPv4-mapped IPv6 not in explicit proxy ranges
+        "unknown",       # malformed
+        "not-an-ip",     # malformed
+        "10.0.0.1:8080", # host+port
+        "",              # empty
+    )
+    for peer in disallowed_peers:
+        req = SimpleNamespace(
+            client=SimpleNamespace(host=peer),
+            headers=Headers({"cf-connecting-ip": "198.51.100.25"}),
+        )
+        assert get_trusted_client_ip(req, render_settings) == peer
+
+    # 3. Valid internal Render proxy peers + valid single CF-Connecting-IP (IPv4 & IPv6)
+    for internal_peer in ("10.20.30.40", "172.20.0.5", "192.168.100.7", "100.64.42.9", "fd12:3456::1"):
+        req_v4 = SimpleNamespace(
+            client=SimpleNamespace(host=internal_peer),
+            headers=Headers(
+                {
+                    "cf-connecting-ip": " 198.51.100.42 ",
+                    "x-forwarded-for": "9.9.9.9, 198.51.100.99",
+                    "x-real-ip": "9.9.9.9",
+                }
+            ),
+        )
+        assert get_trusted_client_ip(req_v4, render_settings) == "198.51.100.42"
+
+        req_v6 = SimpleNamespace(
+            client=SimpleNamespace(host=internal_peer),
+            headers=Headers(
+                {
+                    "cf-connecting-ip": "2001:0db8:0000:0000:0000:0000:0000:0001",
+                    "x-forwarded-for": "203.0.113.1",
+                }
+            ),
+        )
+        assert get_trusted_client_ip(req_v6, render_settings) == "2001:db8::1"
+
+    # 4. Missing, malformed, multi-value, duplicate, hostname, CIDR, zone-ID, or unspecified CF-Connecting-IP
+    #    must be rejected and must NOT fall back to X-Forwarded-For.
+    bad_cf_headers = [
+        Headers({"x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "198.51.100.1, 198.51.100.2", "x-forwarded-for": "203.0.113.88"}),
+        Headers(raw=[(b"cf-connecting-ip", b"198.51.100.1"), (b"cf-connecting-ip", b"198.51.100.2"), (b"x-forwarded-for", b"203.0.113.88")]),
+        Headers({"cf-connecting-ip": "attacker.example.com", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "198.51.100.1:443", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "198.51.100.1/32", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "fe80::1%eth0", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "0.0.0.0", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "::", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "224.0.0.1", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "127.0.0.1", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "::1", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "169.254.10.20", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "fe80::1", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "240.0.0.1", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "::ffff:198.51.100.10", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "::ffff:0.0.0.0", "x-forwarded-for": "203.0.113.88"}),
+        Headers({"cf-connecting-ip": "::ffff:224.0.0.1", "x-forwarded-for": "203.0.113.88"}),
+    ]
+    for headers in bad_cf_headers:
+        req = SimpleNamespace(client=SimpleNamespace(host="100.64.12.34"), headers=headers)
+        assert get_trusted_client_ip(req, render_settings) == "100.64.12.34"
+
+
+def test_render_cf_connecting_ip_isolates_clients_and_preserves_account_hmac_throttling(
+    seeded_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clients behind the same Render proxy peer get independent IP buckets while per-account HMAC stays enforced."""
+    monkeypatch.setenv("TRUST_CLOUDFLARE_RENDER_IP_HEADER", "true")
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", '["127.0.0.1/32","::1/128"]')
+
+    # 1. Legitimate-user isolation across /login, /register, and /refresh behind shared Render proxy 100.64.12.34
+    settings = _make_settings(
+        TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_MAX=1,
+        RATE_LIMIT_LOGIN_ACCOUNT_MAX=20,
+        RATE_LIMIT_REGISTER_MAX=1,
+        RATE_LIMIT_REFRESH_MAX=1,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    client_a_hdr = {"CF-Connecting-IP": "198.51.100.10", "X-Forwarded-For": "203.0.113.99"}
+    client_b_hdr = {"CF-Connecting-IP": "2001:db8::55", "X-Forwarded-For": "203.0.113.99"}
+
+    with TestClient(app, client=("100.64.12.34", 50000), raise_server_exceptions=False) as client_a, TestClient(
+        app, client=("100.64.12.34", 50001), raise_server_exceptions=False
+    ) as client_b:
+        # /login isolation
+        assert (
+            client_a.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody_a@powerpulse.local", "password": "Wrong123"},
+                headers=client_a_hdr,
+            ).status_code
+            == 401
+        )
+        assert (
+            client_a.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody_a2@powerpulse.local", "password": "Wrong123"},
+                headers=client_a_hdr,
+            ).status_code
+            == 429
+        )
+        assert (
+            client_b.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody_b@powerpulse.local", "password": "Wrong123"},
+                headers=client_b_hdr,
+            ).status_code
+            == 401
+        )
+
+        # /register and /refresh isolation
+        r_reg_a = client_a.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"render_a_{uuid.uuid4().hex[:6]}@powerpulse.local",
+                "full_name": "Render Client A",
+                "password": "RenderUser123",
+            },
+            headers=client_a_hdr,
+        )
+        assert r_reg_a.status_code == 201
+        assert (
+            client_a.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": f"render_a2_{uuid.uuid4().hex[:6]}@powerpulse.local",
+                    "full_name": "Render Client A2",
+                    "password": "RenderUser123",
+                },
+                headers=client_a_hdr,
+            ).status_code
+            == 429
+        )
+
+        r_reg_b = client_b.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"render_b_{uuid.uuid4().hex[:6]}@powerpulse.local",
+                "full_name": "Render Client B",
+                "password": "RenderUser123",
+            },
+            headers=client_b_hdr,
+        )
+        assert r_reg_b.status_code == 201
+
+        assert client_a.post("/api/v1/auth/refresh", headers=client_a_hdr).status_code == 200
+        assert client_a.post("/api/v1/auth/refresh", headers=client_a_hdr).status_code == 429
+        assert client_b.post("/api/v1/auth/refresh", headers=client_b_hdr).status_code == 200
+
+    # 2. Per-account HMAC throttling still blocks distributed CF-Connecting-IP attempts against one account
+    hmac_settings = _make_settings(
+        TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+        TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+        RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_MAX=50,
+        RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SECONDS=60,
+        RATE_LIMIT_LOGIN_ACCOUNT_MAX=5,
+    )
+    hmac_app = create_app(settings=hmac_settings, db_engine=seeded_engine)
+    hmac_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(hmac_app, client=("100.64.12.34", 50002), raise_server_exceptions=False) as client:
+        for idx in range(5):
+            r = client.post(
+                "/api/v1/auth/login",
+                json={"email": "Distributed.Victim@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": f"198.51.100.{50 + idx}"},
+            )
+            assert r.status_code == 401
+
+        r_blocked = client.post(
+            "/api/v1/auth/login",
+            json={"email": "distributed.victim@powerpulse.local", "password": "Wrong123"},
+            headers={"CF-Connecting-IP": "198.51.100.99"},
+        )
+        assert r_blocked.status_code == 429
+        assert r_blocked.headers["X-RateLimit-Limit"] == "5"
+        assert r_blocked.headers["X-RateLimit-Remaining"] == "0"
+
+        # Unrelated account remains unaffected
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "unrelated_user@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": "198.51.100.100"},
+            ).status_code
+            == 401
+        )
+
+
+def test_render_cf_connecting_ip_adversarial_http_and_env_parsing(
+    seeded_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify end-to-end HTTP spoof resistance, fallback safety, env parsing, and IPv6 concurrency."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    # 1. Settings() loads TRUST_CLOUDFLARE_RENDER_IP_HEADER directly from environment variables
+    monkeypatch.delenv("TRUST_CLOUDFLARE_RENDER_IP_HEADER", raising=False)
+    monkeypatch.setenv("DATA_PROCESSED_DIR", str(get_settings().DATA_PROCESSED_DIR))
+    monkeypatch.setenv("ML_MODELS_DIR", str(get_settings().ML_MODELS_DIR))
+    assert Settings().TRUST_CLOUDFLARE_RENDER_IP_HEADER is False
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-demo-pooler.ap-southeast-1.aws.neon.tech/powerpulse?sslmode=require")
+    monkeypatch.setenv("JWT_SECRET_KEY", "prod-jwt-secret-key-at-least-32-characters-long")
+    monkeypatch.setenv("LOGIN_THROTTLE_SECRET", "prod-throttle-secret-distinct-32-characters")
+    monkeypatch.setenv("CORS_ORIGINS", '["https://powerpulse.onrender.com"]')
+    monkeypatch.setenv("CSRF_TRUSTED_ORIGINS", '["https://powerpulse.onrender.com"]')
+    monkeypatch.setenv("ALLOWED_HOSTS", '["powerpulse.onrender.com","127.0.0.1"]')
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", '["127.0.0.1/32","::1/128"]')
+    monkeypatch.setenv("HTTPS_ENABLED", "true")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_CLOUDFLARE_RENDER_IP_HEADER", "true")
+    prod_env_settings = Settings()
+    assert prod_env_settings.TRUST_CLOUDFLARE_RENDER_IP_HEADER is True
+    assert prod_env_settings.TRUSTED_PROXY_CIDRS == ["127.0.0.1/32", "::1/128"]
+
+    for env_key in (
+        "ENVIRONMENT",
+        "DATABASE_URL",
+        "JWT_SECRET_KEY",
+        "LOGIN_THROTTLE_SECRET",
+        "CORS_ORIGINS",
+        "CSRF_TRUSTED_ORIGINS",
+        "ALLOWED_HOSTS",
+        "TRUSTED_PROXY_CIDRS",
+        "HTTPS_ENABLED",
+        "COOKIE_SECURE",
+        "TRUST_CLOUDFLARE_RENDER_IP_HEADER",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    # 2. Public peer and loopback peer cannot evade login rate limit via CF-Connecting-IP
+    enabled_app = create_app(
+        settings=_make_settings(
+            TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+            RATE_LIMIT_LOGIN_MAX=2,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=20,
+        ),
+        db_engine=seeded_engine,
+    )
+    enabled_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    with TestClient(enabled_app, client=("203.0.113.50", 50000), raise_server_exceptions=False) as public_client:
+        for idx in range(2):
+            assert (
+                public_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": f"pub_{idx}@powerpulse.local", "password": "Wrong123"},
+                    headers={"CF-Connecting-IP": f"198.51.100.{10 + idx}"},
+                ).status_code
+                == 401
+            )
+        assert (
+            public_client.post(
+                "/api/v1/auth/login",
+                json={"email": "pub_2@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": "198.51.100.12"},
+            ).status_code
+            == 429
+        )
+
+    with TestClient(enabled_app, client=("127.0.0.1", 50001), raise_server_exceptions=False) as loopback_client:
+        for idx in range(2):
+            assert (
+                loopback_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": f"loop_{idx}@powerpulse.local", "password": "Wrong123"},
+                    headers={"CF-Connecting-IP": f"198.51.100.{20 + idx}"},
+                ).status_code
+                == 401
+            )
+        assert (
+            loopback_client.post(
+                "/api/v1/auth/login",
+                json={"email": "loop_2@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": "198.51.100.22"},
+            ).status_code
+            == 429
+        )
+
+    # 3. Default disabled mode: internal peer rotating CF-Connecting-IP shares the peer bucket
+    disabled_app = create_app(
+        settings=_make_settings(
+            TRUST_CLOUDFLARE_RENDER_IP_HEADER=False,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+            RATE_LIMIT_LOGIN_MAX=2,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=20,
+        ),
+        db_engine=seeded_engine,
+    )
+    disabled_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(disabled_app, client=("100.64.12.34", 50002), raise_server_exceptions=False) as dis_client:
+        for idx in range(2):
+            assert (
+                dis_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": f"dis_{idx}@powerpulse.local", "password": "Wrong123"},
+                    headers={"CF-Connecting-IP": f"198.51.100.{30 + idx}"},
+                ).status_code
+                == 401
+            )
+        assert (
+            dis_client.post(
+                "/api/v1/auth/login",
+                json={"email": "dis_2@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": "198.51.100.32"},
+            ).status_code
+            == 429
+        )
+
+    # 4. Missing, malformed, and duplicate CF headers do NOT fall back to X-Forwarded-For / X-Real-IP
+    fallback_app = create_app(
+        settings=_make_settings(
+            TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+            RATE_LIMIT_LOGIN_MAX=3,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=20,
+        ),
+        db_engine=seeded_engine,
+    )
+    fallback_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    with TestClient(fallback_app, client=("100.64.12.99", 50003), raise_server_exceptions=False) as fb_client:
+        # Missing CF-Connecting-IP + spoofed XFF/X-Real-IP -> shares 100.64.12.99 bucket
+        assert (
+            fb_client.post(
+                "/api/v1/auth/login",
+                json={"email": "fb_0@powerpulse.local", "password": "Wrong123"},
+                headers={"X-Forwarded-For": "198.51.100.41", "X-Real-IP": "198.51.100.41"},
+            ).status_code
+            == 401
+        )
+        # Comma-separated CF-Connecting-IP + spoofed XFF -> rejected, shares 100.64.12.99 bucket
+        assert (
+            fb_client.post(
+                "/api/v1/auth/login",
+                json={"email": "fb_1@powerpulse.local", "password": "Wrong123"},
+                headers={
+                    "CF-Connecting-IP": "198.51.100.42, 198.51.100.43",
+                    "X-Forwarded-For": "198.51.100.42",
+                },
+            ).status_code
+            == 401
+        )
+        # IPv4-mapped IPv6 CF-Connecting-IP + spoofed XFF -> rejected, shares 100.64.12.99 bucket
+        assert (
+            fb_client.post(
+                "/api/v1/auth/login",
+                json={"email": "fb_2@powerpulse.local", "password": "Wrong123"},
+                headers={
+                    "CF-Connecting-IP": "::ffff:198.51.100.44",
+                    "X-Forwarded-For": "198.51.100.44",
+                },
+            ).status_code
+            == 401
+        )
+        # Duplicate CF-Connecting-IP headers + spoofed XFF -> rejected, hits 429 on 100.64.12.99 bucket
+        assert (
+            fb_client.post(
+                "/api/v1/auth/login",
+                json={"email": "fb_3@powerpulse.local", "password": "Wrong123"},
+                headers=[
+                    ("CF-Connecting-IP", "198.51.100.45"),
+                    ("CF-Connecting-IP", "198.51.100.46"),
+                    ("X-Forwarded-For", "198.51.100.45"),
+                    ("X-Real-IP", "198.51.100.45"),
+                ],
+            ).status_code
+            == 429
+        )
+
+    # 5. Canonically equivalent IPv6 variants share a single bucket under concurrency
+    ipv6_app = create_app(
+        settings=_make_settings(
+            TRUST_CLOUDFLARE_RENDER_IP_HEADER=True,
+            TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "::1/128"],
+            RATE_LIMIT_AUTH_WINDOW_SECONDS=60,
+            RATE_LIMIT_LOGIN_MAX=4,
+            RATE_LIMIT_LOGIN_ACCOUNT_MAX=50,
+        ),
+        db_engine=seeded_engine,
+    )
+    ipv6_app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+    ipv6_variants = [
+        "2001:0db8:0000:0000:0000:0000:0000:0077",
+        "2001:DB8::77",
+        " 2001:db8:0:0::77 ",
+        "2001:db8::0077",
+    ]
+    with TestClient(ipv6_app, client=("100.64.12.77", 50004), raise_server_exceptions=False) as v6_client:
+        barrier = threading.Barrier(8)
+
+        def _hit_v6(idx: int) -> int:
+            barrier.wait(timeout=5)
+            resp = v6_client.post(
+                "/api/v1/auth/login",
+                json={"email": f"v6_user_{idx}@powerpulse.local", "password": "Wrong123"},
+                headers={"CF-Connecting-IP": ipv6_variants[idx % len(ipv6_variants)]},
+            )
+            return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            statuses = list(pool.map(_hit_v6, range(8)))
+
+        assert statuses.count(401) == 4
+        assert statuses.count(429) == 4
+
+
 def _yield_sess(engine):
     with Session(engine) as session:
         yield session

@@ -76,9 +76,83 @@ def _ip_in_cidrs(ip_str: str, cidrs: list[str]) -> bool:
     return False
 
 
+# Explicit internal proxy address ranges used by Render reverse-proxy ingress.
+# Never rely on ipaddress.is_private alone (which includes loopback and link-local).
+_RENDER_INTERNAL_PROXY_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_render_internal_proxy_peer(ip_str: str) -> bool:
+    """Return True only for explicit internal proxy ranges, failing closed otherwise."""
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+
+    if (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+        or addr.is_reserved
+    ):
+        return False
+
+    return any(addr in network for network in _RENDER_INTERNAL_PROXY_NETWORKS)
+
+
+def _extract_single_cf_connecting_ip(request: Request) -> str | None:
+    """Extract and strictly validate a single-IP CF-Connecting-IP header value."""
+    if hasattr(request.headers, "getlist"):
+        raw_values = request.headers.getlist("cf-connecting-ip")
+    else:
+        single = request.headers.get("cf-connecting-ip")
+        raw_values = [single] if single is not None else []
+
+    if len(raw_values) != 1:
+        return None
+
+    candidate = raw_values[0].strip()
+    if (
+        not candidate
+        or "," in candidate
+        or "%" in candidate
+        or any(ch.isspace() for ch in candidate)
+    ):
+        return None
+
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+    if (
+        addr.is_unspecified
+        or addr.is_multicast
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_reserved
+        or getattr(addr, "ipv4_mapped", None) is not None
+    ):
+        return None
+
+    return str(addr)
+
+
 def get_trusted_client_ip(request: Request, settings: Settings) -> str:
     """Extract client IP safely, trusting proxy headers ONLY from configured trusted proxies."""
     peer_ip = request.client.host if request.client else "unknown"
+
+    if settings.TRUST_CLOUDFLARE_RENDER_IP_HEADER and _is_render_internal_proxy_peer(peer_ip):
+        cf_ip = _extract_single_cf_connecting_ip(request)
+        if cf_ip is not None:
+            return cf_ip
+
     if not _ip_in_cidrs(peer_ip, settings.TRUSTED_PROXY_CIDRS):
         return peer_ip
 

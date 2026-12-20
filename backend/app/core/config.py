@@ -112,6 +112,7 @@ class Settings(BaseSettings):
 
     # HTTP Security, Proxy Trust & Host Validation
     HTTPS_ENABLED: bool = False
+    TRUST_CLOUDFLARE_RENDER_IP_HEADER: bool = False
     TRUSTED_PROXY_CIDRS: list[str] = [
         "127.0.0.1/32",
         "::1/128",
