@@ -1,42 +1,46 @@
 # PowerPulse System Architecture
 
-PowerPulse separates static frontend delivery, API orchestration, machine learning inference, and relational persistence into isolated containers connected over a private Docker bridge network (`powerpulse_net`).
+PowerPulse supports two deployment topologies: a multi-container local Docker Compose stack (full 48-model mode) and a hosted single-service Render Free + Neon Free PostgreSQL stack (`GradientBoosting`-only mode). Both preserve strict **same-origin** browser authentication.
 
 ---
 
 ## 1. Deployment Topologies
 
-### Production TLS Stack (`docker-compose.yml` + `docker-compose.prod.yml`)
+### A. Local Docker Compose (`docker-compose.yml` + `docker-compose.dev.yml` / `docker-compose.prod.yml`)
 
-In production, **only `powerpulse-caddy`** exposes host ports (`80` and `443`). Frontend, backend, and PostgreSQL containers remain internal to `powerpulse_net`.
+In local/VPS Compose deployments, containers communicate over a private Docker bridge network (`powerpulse_net`) with both model families enabled (`24` preloaded `GradientBoosting` + `24` LRU-cached `RandomForest`):
 
 ```text
-Browser (HTTPS :443 / HTTP :80 -> 308 redirect)
-  └── Caddy (powerpulse-caddy, TLS termination & ACME, ports 80/443)
-        │  Persistent volumes: caddy_data, caddy_config
-        ▼  Internal Docker network: powerpulse_net
-      Nginx (powerpulse-frontend, internal :80)
-        ├── Static Vite SPA bundle (/usr/share/nginx/html)
-        └── Same-origin proxy (/api/*, /health/*)
-              │
-              ▼
-            FastAPI (powerpulse-backend, internal :8000, --workers 1)
-              ├── ModelRegistry: 24 GradientBoosting (preloaded)
-              │                + 24 RandomForest (bounded LRU cache, max 3)
-              ├── SlidingWindowRateLimiter + Trusted Proxy IP Resolver
-              ├── SQLAlchemy 2.0 + Alembic
-              └── PostgreSQL 16 (powerpulse-db, internal :5432)
-                    └── Persistent volume: powerpulse_pgdata
+Browser ──(HTTPS :443 via Caddy in prod | HTTP :3000 in dev)──► Nginx (powerpulse-frontend)
+                                                                  ├── Static Vite SPA bundle
+                                                                  └── Same-origin proxy (/api/*, /health/*)
+                                                                        │
+                                                                        ▼
+                                                                  FastAPI (powerpulse-backend :8000, --workers 1)
+                                                                    ├── ModelRegistry: 24 GradientBoosting (preloaded)
+                                                                    │                + 24 RandomForest (bounded LRU cache, max 3)
+                                                                    ├── SlidingWindowRateLimiter + Trusted Proxy IP Resolver
+                                                                    ├── SQLAlchemy 2.0 + Alembic
+                                                                    └── PostgreSQL 16 (powerpulse-db :5432, pgdata)
 ```
 
-### Local Development Stack (`docker-compose.yml` + `docker-compose.dev.yml`)
+In production Caddy TLS mode (`docker-compose.prod.yml`), **only `powerpulse-caddy`** exposes host ports (`80` and `443`); in development mode (`docker-compose.dev.yml`), Nginx is exposed on `http://localhost:3000`, Uvicorn `--reload` on `http://localhost:8000`, PostgreSQL on `localhost:5432`, and optional standalone Vite dev server on `http://localhost:5173`.
 
-The development overlay omits Caddy/TLS and publishes host ports for direct debugging while keeping the same Nginx same-origin proxy path on port `3000`:
+### B. Hosted Render Deployment (Single-Service Root `Dockerfile` + Neon PostgreSQL)
 
-- **Frontend (Nginx):** `http://localhost:3000` (proxies `/api/*` and `/health/*` to `http://backend:8000`)
-- **Backend (Uvicorn `--reload`):** `http://localhost:8000` (Swagger UI at `/docs` when `ENVIRONMENT != production`)
-- **PostgreSQL 16:** `localhost:5432`
-- **Standalone Vite Dev Server (optional outside Docker):** `http://localhost:5173` using `frontend/.env.development` (`VITE_API_BASE_URL=http://localhost:8000`)
+For `$0/month` free-tier hosting (`https://powerpulse-h55k.onrender.com`), the root [`Dockerfile`](../Dockerfile) packages the built React SPA and FastAPI backend into a single **512 MB RAM** Render Free Web Service (Singapore) connected to **Neon Free PostgreSQL** (Singapore):
+
+```text
+Browser ──(HTTPS)──► Render Web Service (root Dockerfile, --workers 1, appuser UID 1001)
+                       ├── FastAPI SPA Serving (SERVE_FRONTEND_DIST=true)
+                       │     ├── /assets/* (_ImmutableAssetsStaticFiles, 1-year immutable cache)
+                       │     └── GET/HEAD SPA fallback (index.html, Cache-Control: no-cache)
+                       ├── API & Health (/api/v1/*, /health/live, /health/ready)
+                       └── ModelRegistry (ENABLED_FORECAST_MODELS=GradientBoosting, 24 GB + 48 meta)
+                             │
+                             ▼ (TLS PgBouncer pooler, DB_DISABLE_PREPARED_STATEMENTS=true)
+                       Neon Free PostgreSQL 16 (Singapore, production branch)
+```
 
 ---
 
@@ -46,16 +50,17 @@ The development overlay omits Caddy/TLS and publishes host ports for direct debu
 
 1. **`TrustedHostMiddleware`** validates the `Host` header against `ALLOWED_HOSTS` (rejecting wildcards in production).
 2. **`CORSMiddleware`** enforces exact origin allowlists (`CORS_ORIGINS`, HTTPS-only with no wildcards in production, `allow_credentials=True`).
-3. **Observability & Security Middleware** assigns/validates `X-Request-ID`, extracts the trusted client IP via `get_trusted_client_ip()`, emits structured JSON request logs, and attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on `/api/v1/auth/*`, and HSTS when `HTTPS_ENABLED=true`.
-4. **Router & Service Layers** separate HTTP routing (`app/api/v1/`), dependency/security guards (`app/api/dependencies.py`), business/ML orchestration (`app/services/`), and SQLAlchemy persistence (`app/db/`).
-5. **Global Exception Handlers** normalize domain errors (`PowerPulseError` subclasses), database faults, and unexpected errors into a consistent `{"error": {"code", "message", "details"}}` JSON envelope.
+3. **Observability & Security Middleware** assigns/validates `X-Request-ID`, extracts the trusted client IP via `get_trusted_client_ip()`, emits structured JSON request logs, and attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on `/api/v1/auth/*`, `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';`) when `SERVE_FRONTEND_DIST=true`, and HSTS (`max-age=31536000`) when `HTTPS_ENABLED=true`.
+4. **Router & Service Layers** separate HTTP routing (`app/api/v1/`), dependency/security guards (`app/api/dependencies.py`), business/ML orchestration (`app/services/`), and SQLAlchemy persistence (`app/db/`). When `SERVE_FRONTEND_DIST=true`, `health_router` and `api_v1_router` are registered before `/assets` (`_ImmutableAssetsStaticFiles`) and a last-priority `StarletteHTTPException` `404` SPA fallback handler (`_resolve_safe_spa_target`), which serves `index.html` (`Cache-Control: no-cache`) for React Router paths while rejecting traversal, null bytes, backslashes, symlinks, dotfiles, missing asset extensions, and unknown `/api/*` or `/health/*` routes across all HTTP methods (returning JSON `404` rather than HTML).
+5. **Global Exception Handlers** normalize domain errors (`PowerPulseError` subclasses, preserving `X-RateLimit-*`, `Retry-After`, and `WWW-Authenticate` headers on `401`/`429`), database faults, and unexpected errors into a consistent `{"error": {"code", "message", "details"}}` JSON envelope.
 
-### Memory-Bounded ML Registry (`app/ml/model_registry.py`)
+### Memory-Bounded ML Registry (`app/ml/model_registry.py`) & Single-Worker Constraints
 
-At application startup (`lifespan`), FastAPI initializes `ModelRegistry` and calls `validate_all_artifacts()` to confirm all `48` `.joblib` binaries and `48` `*_meta.json` metadata files exist and are valid:
+At application startup (`lifespan`), FastAPI initializes `ModelRegistry` with `ENABLED_FORECAST_MODELS` (default `["GradientBoosting", "RandomForest"]` locally; `["GradientBoosting"]` in the hosted image) and calls `validate_all_artifacts()`:
 
-- **`GradientBoosting` (24 horizons, ~9.8 MB on disk):** Preloaded into memory (`PRELOAD_GRADIENT_BOOSTING=true`) for low-latency default inference.
-- **`RandomForest` (24 horizons, ~769.5 MB on disk):** Loaded lazily on demand into a thread-safe `OrderedDict` LRU cache (`RF_CACHE_MAX_SIZE=3` default, configurable `1..24`), preventing OOM startup spikes while supporting full 24-horizon RandomForest inference.
+- **Full Local Mode (48 binaries + 48 metadata files):** Preloads all `24` `GradientBoosting` models (`~9.8 MB` on disk) and serves `24` `RandomForest` artifacts (`~769.5 MB` on disk) lazily via a thread-safe `OrderedDict` LRU cache (`RF_CACHE_MAX_SIZE=3`, configurable `1..24`).
+- **Hosted GB-Only Mode (`ENABLED_FORECAST_MODELS=GradientBoosting`):** Requires and preloads only the `24` `GradientBoosting` `.joblib` binaries while still validating all `48` `*_meta.json` metadata files so model comparisons remain complete without exceeding Render Free's `512 MB` RAM limit (`--workers 1` keeps both the model registry and process-local `SlidingWindowRateLimiter` bounded within one worker).
+- **Neon PgBouncer & Connection Pool Tuning (`app/db/session.py`):** Sets `DB_DISABLE_PREPARED_STATEMENTS=true` (`connect_args["prepare_threshold"] = None` for `psycopg` transaction-pooler compatibility), `connect_timeout=10`, `pool_pre_ping=True`, `pool_recycle=240` (recycling connections under Neon's 5-minute autosuspend window), `pool_timeout=15`, `pool_size=5`, and `max_overflow=5`.
 
 ---
 
@@ -69,20 +74,22 @@ At application startup (`lifespan`), FastAPI initializes `ModelRegistry` and cal
 - **Atomic Rotation & Replay Detection:** `/api/v1/auth/refresh` acquires a row-level lock on the token record (`SELECT ... FOR UPDATE`). Presenting an already-rotated or revoked refresh token immediately revokes the entire `family_id` session tree.
 - **CSRF Protection:** Cookie-backed endpoints (`/api/v1/auth/refresh` and `/api/v1/auth/logout`) validate normalized `Origin` / `Referer` headers against `CSRF_TRUSTED_ORIGINS` (or `CORS_ORIGINS`), rejecting missing/cross-origin headers in production.
 - **Role-Based Access Control:** Public self-registration (`/api/v1/auth/register`) always assigns `role="user"`. Administrative routes (`/api/v1/admin/*`) enforce `role="admin"`, and admins cannot demote or deactivate their own active account.
+- **Rate Limiting & Per-Account HMAC Login Throttling (`app/core/rate_limit.py`):** In addition to sliding-window IP limits on `/register` (`5/60s`), `/login` (`10/60s`), and `/refresh` (`30/60s`) plus per-user limits on `/forecast/generate` (`20/60s`), `/login` enforces an independent per-account bucket (`5/60s`) keyed by an HMAC-SHA256 digest of the normalized email using a domain-separated key derived from `LOGIN_THROTTLE_SECRET` (preventing raw email storage in memory or logs and counting both existing and nonexistent accounts).
 
 ### Frontend Multi-Tab & Race-Free Refresh Coordination (`frontend/src/api/client.ts`)
 
 1. **Single-Flight Refresh + Epoch Counter (`authEpoch`):** Concurrent `401` responses within a tab share one `inflightRefresh` promise. Both `AuthContext.logout()` and `logoutSessionWithLock()` bump `authEpoch` immediately via `invalidateAuthSession()`, preventing any in-flight refresh from resurrecting a logged-out session.
 2. **Cross-Tab Web Locks (`navigator.locks`):** Refresh and logout network calls execute under an exclusive `powerpulse_auth_refresh` lock (`withCrossTabRefreshLock`) so concurrent tabs do not trigger false refresh-token replay revocations (failing closed if Web Locks are unavailable or time out).
 3. **`BroadcastChannel` Sync:** Logout and refresh completion events propagate across open tabs via `powerpulse_auth_events` (non-secret coordination metadata only).
+4. **Cold-Start Resilience (`COLD_START_REQUEST_TIMEOUT_MS = 65000`):** Ordinary mid-session calls keep a `30s` default timeout (`DEFAULT_REQUEST_TIMEOUT_MS`), while boot-time session restoration and initial idempotent `GET` requests use a `65s` per-request timeout to tolerate free-tier cold starts.
 
-### Security Header Ownership & Two-Hop Proxy IP Resolution
+### Security Header Ownership & Reverse-Proxy IP Resolution
 
-| Layer | Security Headers Owned | Forwarding / Proxy Behavior |
+| Layer / Mode | Security Headers Owned | Forwarding / Proxy Behavior |
 |---|---|---|
-| **Caddy** (`powerpulse-caddy`) | `Strict-Transport-Security: max-age=31536000` (HTTPS only), suppresses `Server` | Overwrites `X-Real-IP` & `X-Forwarded-For` with `{remote_host}`; strips client-spoofed `CF-Connecting-IP`, `True-Client-IP`, `Forwarded` |
-| **Nginx** (`powerpulse-frontend`) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` | Proxies `/api/*` and `/health/*` to `${BACKEND_ORIGIN}`; hides duplicate upstream security & HSTS headers |
-| **FastAPI** (`powerpulse-backend`) | `Cache-Control: no-store` on `/api/v1/auth/*`, `X-Request-ID`, `X-RateLimit-*` | `get_trusted_client_ip()` walks `X-Forwarded-For` right-to-left past configured `/32` proxy IPs in `TRUSTED_PROXY_CIDRS` |
+| **Caddy** (`powerpulse-caddy`, Compose prod) | `Strict-Transport-Security: max-age=31536000` (HTTPS only), suppresses `Server` | Overwrites `X-Real-IP` & `X-Forwarded-For` with `{remote_host}`; strips client-spoofed `CF-Connecting-IP`, `True-Client-IP`, `Forwarded` |
+| **Nginx** (`powerpulse-frontend`, Compose) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` | Proxies `/api/*` and `/health/*` to `${BACKEND_ORIGIN}`; hides duplicate upstream security & HSTS headers |
+| **FastAPI** (`powerpulse-backend` / single-service) | `Cache-Control: no-store` on `/api/v1/auth/*`, `X-Request-ID`, `X-RateLimit-*`, plus full CSP/HSTS/frame/nosniff headers in single-service mode (`SERVE_FRONTEND_DIST=true`) | `get_trusted_client_ip()` trusts `X-Real-IP` / right-to-left `X-Forwarded-For` only from `TRUSTED_PROXY_CIDRS` (`["127.0.0.1/32","::1/128"]` default). Opt-in `TRUST_CLOUDFLARE_RENDER_IP_HEADER` (strict single-IP `CF-Connecting-IP` validation over explicit internal proxy ranges, never falling back to `X-Forwarded-For`) **remains `false` by default** and must stay disabled unless verified against live Render ingress. |
 
 ---
 

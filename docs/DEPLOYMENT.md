@@ -1,6 +1,6 @@
 # PowerPulse Deployment & Operations Guide
 
-This guide covers environment configuration, ML model artifact provisioning, Docker Compose overlays (local development and production Caddy TLS), Alembic migrations, administrator bootstrapping, and Render deployment preparation.
+This guide covers environment configuration, ML model artifact provisioning, local Docker Compose overlays (development and production Caddy TLS), Alembic migrations, administrator bootstrapping, and the hosted **Render Free + Neon Free PostgreSQL** deployment architecture.
 
 ---
 
@@ -49,14 +49,18 @@ ls -1 ml/models/*_meta.json | wc -l  # Expected: 48
 (Get-ChildItem ml/models -Filter *_meta.json).Count   # Expected: 48
 ```
 
-### Reproducible Archive & Docker Build Paths (`Path A` vs `Path B`)
-1. **Create reproducible archive (`dist/ml-models-v1.tar.gz`):**
+### Reproducible Archives & Docker Build Paths (`Path A` vs `Path B` vs Hosted Single-Service)
+1. **Create reproducible archives (`dist/`):**
    ```bash
+   # Full 96-file archive (48 .joblib + 48 *_meta.json, ~256 MiB / 268,887,419 bytes)
    python ml/package_models.py
+
+   # GB-only 72-file archive for 512 MB hosted deployment (24 GB .joblib + 48 *_meta.json, 3,336,614 bytes)
+   python ml/package_models.py --profile gb-only
    ```
-   Packages all `96` artifacts (`48` `.joblib` + `48` `*_meta.json`) into a compressed archive (`~256 MiB` / `268,887,419` bytes) with deterministic ordering, manifest, and SHA-256 checksum.
+   Both archives use deterministic tar/gzip ordering, manifest generation, and SHA-256 verification. The GB-only package is published as public GitHub Release [`ml-models-gb-v1`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-gb-v1) (`ml-models-gb-v1.tar.gz`).
 2. **Local Docker Compose (`Path A`):** Leave `MODEL_ARCHIVE_URL` and `MODEL_ARCHIVE_SHA256` unset. `backend/Dockerfile` keeps `/app/ml/models` empty for the read-only host bind mount (`./ml/models:/app/ml/models:ro`).
-3. **Remote / Render Build (`Path B`):** Pass `--build-arg MODEL_ARCHIVE_URL=<https-url>` and `--build-arg MODEL_ARCHIVE_SHA256=<64-hex-sha256>`. `backend/scripts/fetch_models.py` enforces HTTPS by default (with query strings, fragments, and embedded credentials rejected), checks a `512 MiB` max download size, verifies SHA-256 before extraction, and validates all `96` extracted files.
+3. **Remote / Render Builds (`Path B` & Root `Dockerfile`):** Pass `MODEL_ARCHIVE_URL` (HTTPS) and `MODEL_ARCHIVE_SHA256` (64 hex chars). `backend/scripts/fetch_models.py` enforces HTTPS by default (rejecting initial query strings, fragments, and embedded credentials, while restricting query-bearing signed redirects exclusively to `objects.githubusercontent.com` and `release-assets.githubusercontent.com`), checks a `512 MiB` max download size, verifies SHA-256 before extraction, and validates extracted member counts (`72` files for `gb-only`, `96` for `full`).
 4. **Security Warning:** **Never** pass pre-signed URLs, tokens, or credentials in `MODEL_ARCHIVE_URL` build args, as Docker image history exposes expanded build commands. (`ALLOW_INSECURE_HTTP=true` is strictly restricted to loopback/local test hosts and must never be used in production.)
 
 ---
@@ -130,16 +134,52 @@ docker compose exec backend python -m app.db.create_admin --email admin@example.
 
 ---
 
-## 5. Render Deployment Preparation (Not Yet Provisioned)
+## 5. Hosted Production Deployment (Render Free + Neon Free PostgreSQL)
 
-> **Current Status:** No Render services or PostgreSQL databases have been provisioned, and no public deployment is live. Model archive `dist/ml-models-v1.tar.gz` has been verified locally (`ml/package_models.py`) and is not yet published to external release storage.
+> **Live Production Service:** [https://powerpulse-h55k.onrender.com](https://powerpulse-h55k.onrender.com)
 
-**Target Same-Origin Render Architecture:**
-1. **Frontend (`Nginx` Docker Web Service):** Terminates public traffic from Render edge, serves static SPA assets (`VITE_API_BASE_URL=""`), and proxies `/api/*` and `/health/*` to `${BACKEND_ORIGIN}` over Render private networking (`PORT` and `BACKEND_ORIGIN` injected into `frontend/nginx.conf.template`).
-2. **Backend (Private `FastAPI` Docker Service):** Private internal service running single-worker Uvicorn (`--workers 1`) bound to `${PORT:-8000}` with the 5 required `data/processed/` seed files packaged inside `backend/Dockerfile` (`~1.9 MB`).
-3. **Database (`Render PostgreSQL`):** Connected via internal URL (`postgres://` and `postgresql://` auto-normalized to `postgresql+psycopg://` with SSL query parameters preserved).
+### Architecture Overview
+PowerPulse runs in production as a **single Render Free Web Service** paired with **Neon Free PostgreSQL**, both deployed in **Singapore** (`aws-ap-southeast-1` on Neon):
 
-**Operational Constraints for Future Render Provisioning:**
-- **Paid Tier & Same Region:** Render Private Services require a paid tier (not supported on Free Web Services) and all three components must share the same workspace and geographic region.
-- **Memory Sizing (`--workers 1`, `RF_CACHE_MAX_SIZE=3`):** `512 MB` is insufficient for the combined GB + RF workload (24-horizon RandomForest inference reaches `~383 MiB` RSS in isolation); `1 GB` is a cautious GB-focused minimum and `2 GB` is preferred for both model families together.
-- **Production Security Vars:** `ENVIRONMENT=production`, `DATABASE_URL`, `JWT_SECRET_KEY`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, `HTTPS_ENABLED=true`, HTTPS `CORS_ORIGINS` / `CSRF_TRUSTED_ORIGINS` (no `*`), explicit `ALLOWED_HOSTS` (plus `127.0.0.1` for local Docker health checks), and verified platform `TRUSTED_PROXY_CIDRS` upon deployment.
+1. **Single-Service Container (Root [`Dockerfile`](../Dockerfile)):**
+   - Multi-stage Docker build: Stage 1 (`node:22-alpine`) builds the React/Vite bundle with `VITE_API_BASE_URL=""` for same-origin API requests; Stage 2 (`python:3.13-slim`) runs FastAPI + single-worker Uvicorn (`--workers 1 --port ${PORT:-8000}`) as non-root `appuser` (`UID 1001`).
+   - FastAPI serves `/assets/*` (1-year immutable cache) and React Router SPA routes (`Cache-Control: no-cache`) alongside `/api/v1/*`, `/health/live`, and `/health/ready`, keeping cookies, CSRF, and API traffic strictly same-origin.
+   - **GB-Only Profile (`ENABLED_FORECAST_MODELS=GradientBoosting`):** Build-time download fetches [`ml-models-gb-v1.tar.gz`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-gb-v1) (`gb-only` profile, verified SHA-256), installing all `24` `GradientBoosting` binaries and all `48` `*_meta.json` metadata files (`0` `RandomForest` binaries) so runtime RSS stays within Render Free's `512 MB` RAM limit.
+2. **Probes & Startup Safety:**
+   - Render Health Check Path is `/health/live` (returns `200 OK` without hitting Neon during cold starts).
+   - `/health/ready` verifies live PostgreSQL `SELECT 1` connectivity and validates all `24` GB models + `48` metadata schemas (`503` otherwise).
+   - The application never runs `alembic` migrations or automatic database seeding at startup.
+3. **Neon Free PostgreSQL (`production` branch, Singapore):**
+   - **Runtime (`DATABASE_URL`):** Uses Neon's **pooled** (`-pooler`) PgBouncer endpoint (`sslmode=require`) with `DB_DISABLE_PREPARED_STATEMENTS=true` (`prepare_threshold=None`), `pool_recycle=240`, `pool_pre_ping=True`, and `connect_timeout=10`.
+   - **Operator Administration (`ALEMBIC_DATABASE_URL` / direct `DATABASE_URL`):** Because Render Free Web Services do not provide interactive shell/SSH access, schema migrations (`python -m alembic upgrade head` -> `0002_auth_ownership`), initial seeding (`python -m app.db.seed`), and admin bootstrapping (`python -m app.db.create_admin`) are executed externally by an operator over Neon's **direct** (non-pooled) connection string.
+
+### Render Environment & Build Configuration
+
+Never store or commit actual secrets, connection strings, or generated keys in Git. Configure these variables in the Render dashboard (`list[str]` settings require JSON-array syntax):
+
+| Variable | Set In | Secret? | Purpose |
+|---|---|---|---|
+| `DATABASE_URL` | Render Env | **Yes** | Neon **pooled** (`-pooler`) TLS PostgreSQL URL used by runtime SQLAlchemy connections (`postgres://` / `postgresql://` auto-normalized to `postgresql+psycopg://`). |
+| `JWT_SECRET_KEY` | Render Env | **Yes** | High-entropy random secret for signing `HS256` JWT access tokens. |
+| `LOGIN_THROTTLE_SECRET` | Render Env | **Yes** | Distinct high-entropy random secret (>= 32 chars) for HMAC-SHA256 per-account login throttling. |
+| `CORS_ORIGINS` | Render Env | No | Explicit HTTPS origin JSON array: `["https://powerpulse-h55k.onrender.com"]`. |
+| `CSRF_TRUSTED_ORIGINS` | Render Env | No | Explicit HTTPS origin JSON array for `Origin`/`Referer` validation: `["https://powerpulse-h55k.onrender.com"]`. |
+| `ALLOWED_HOSTS` | Render Env | No | Explicit host allowlist JSON array: `["powerpulse-h55k.onrender.com","127.0.0.1"]` (`127.0.0.1` supports container `HEALTHCHECK`). |
+| `TRUSTED_PROXY_CIDRS` | Render Env | No | Remains restricted to loopback defaults `["127.0.0.1/32","::1/128"]` (required explicitly in `ENVIRONMENT=production`). |
+| `TRUST_CLOUDFLARE_RENDER_IP_HEADER` | Render Env (optional) | No | Currently **`false`** (default). Do **not** assume `CF-Connecting-IP` is live-verified or trusted unless a dedicated live spoof test confirms Render's ingress overwrites the header. |
+| `MODEL_ARCHIVE_URL` | Render Env (build arg) | No | Public HTTPS release URL for `ml-models-gb-v1.tar.gz`. |
+| `MODEL_ARCHIVE_SHA256` | Render Env (build arg) | No | Expected 64-hex SHA-256 checksum verified prior to archive extraction. |
+| `LOG_LEVEL` | Render Env (optional) | No | Structured logging verbosity (`INFO` or `WARNING`). |
+| `PORT` | Render-managed | No | Platform-injected listen port bound automatically by Uvicorn (`${PORT:-8000}`). |
+
+*(Note: `ENVIRONMENT=production`, `SERVE_FRONTEND_DIST=true`, `ENABLED_FORECAST_MODELS=GradientBoosting`, `PRELOAD_GRADIENT_BOOSTING=true`, `DEFAULT_MODEL=auto`, `DB_DISABLE_PREPARED_STATEMENTS=true`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, and `HTTPS_ENABLED=true` are baked into the root [`Dockerfile`](../Dockerfile).)*
+
+### Security & Proxy Trust Posture
+- **Current Proxy Trust:** `TRUSTED_PROXY_CIDRS` remains restricted to `["127.0.0.1/32","::1/128"]`, and `TRUST_CLOUDFLARE_RENDER_IP_HEADER` is **`false`**. `CF-Connecting-IP` is neither trusted nor claimed to be live-verified in this state. Enabling `TRUST_CLOUDFLARE_RENDER_IP_HEADER=true` requires a separate live verification check confirming Render's edge overwrites client-supplied `CF-Connecting-IP` values.
+- **Brute-Force Defense:** Regardless of proxy IP sharing, `LOGIN_THROTTLE_SECRET` enforces independent per-account HMAC-SHA256 throttling (`5` attempts / `60s`) across both existing and nonexistent email addresses.
+
+### Operational Limitations & Free-Tier Behavior
+- **Render Free Spin-Down:** Free web services spin down after **15 minutes** of no inbound HTTP/WebSocket traffic; waking from sleep takes approximately **60 seconds** (the frontend uses a `65s` timeout for initial cold-start requests).
+- **Neon Free Autosuspend:** Neon suspends idle compute after **5 minutes** of inactivity; waking adds a brief delay on the first query (`pool_recycle=240` avoids stale pooled sockets).
+- **Shared Quotas & Ephemeral Disk:** Render Hobby workspaces share `750` free instance hours, `5 GB` outbound bandwidth, and `500` build minutes per month across services, and free containers have an ephemeral filesystem with no SSH shell. Neon Free includes `100` CU-hours, `1 GB` storage, and `5 GB` egress per project per month. Do **not** attach external uptime pingers (which burn shared monthly hours and compute).
+- **Backups:** See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) for Neon direct-connection `pg_dump -Fc` and local Docker Compose backup procedures.

@@ -108,3 +108,12 @@ Metrics are verified from `data/processed/evaluation_report.json`, `data/process
 | `24h` | `0.4174` | `0.4258` | `0.5097` | `+18.1%` | `+16.5%` |
 
 *(Evaluation summaries and all 48 horizon rows are seeded into PostgreSQL and visualized interactively in the frontend `Model Performance` view.)*
+
+---
+
+## 6. Local Full-Model vs. Hosted `GradientBoosting`-Only Profile
+
+- **24-Horizon Architecture in Both Modes:** Every forecast execution invokes 24 independent horizon regressors (`1h`–`24h`) aligned on the same 19-feature schema and contiguous 168-hour history guard.
+- **Why Hosted Production Uses `GradientBoosting` Only:** On disk, the `24` `GradientBoosting` models total `~9.8 MB`, whereas the `24` `RandomForest` models total `~769.5 MB` (reaching `~383 MiB` RSS during 24-horizon inference in isolation alongside Python/FastAPI overhead). Deploying `ENABLED_FORECAST_MODELS=GradientBoosting` keeps runtime memory well below Render Free's `512 MB` RAM limit (`~283 MiB` measured RSS) while serving the higher-accuracy selected model (`0.4144` vs `0.4219` Test MAE).
+- **Why Local Mode Keeps Both Model Families:** Local Docker Compose and host Python setups retain all `48` binaries (`24` GB preloaded + `24` RF via bounded `RF_CACHE_MAX_SIZE=3` LRU cache) so side-by-side live inference, parity verification, and model comparison remain reproducible.
+- **Why Both Evaluation Comparisons Are Retained in Hosted Mode:** `ModelRegistry.validate_all_artifacts()` still verifies all `48` `*_meta.json` files (`gb-only` release `ml-models-gb-v1` includes all `48` metadata files), and PostgreSQL `evaluation_summaries` + `model_evaluations` retain all `48` benchmark rows so `/models` and `/api/v1/models/evaluations` continue presenting the full `GradientBoosting` vs. `RandomForest` vs. `SeasonalNaive` comparison.

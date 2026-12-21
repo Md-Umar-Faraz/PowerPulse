@@ -60,3 +60,18 @@ docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERRO
 
 - Retain **7 daily**, **4 weekly**, and **3 monthly** encrypted off-host copies.
 - Run temporary-database restore verification periodically and before every major schema or PostgreSQL upgrade.
+
+---
+
+## 4. Neon PostgreSQL Operational Backup & Restore Guidance
+
+- **Pooled vs. Direct Connections:**
+  - **Runtime (`DATABASE_URL` on Render):** Uses Neon's `-pooler` (PgBouncer) endpoint for application queries with `DB_DISABLE_PREPARED_STATEMENTS=true`.
+  - **Administration (`pg_dump`, `pg_restore`, `alembic`, `create_admin`):** Always use Neon's **direct** (non-pooled) TLS connection endpoint. `pg_dump`, `pg_restore`, and DDL migrations require direct session connectivity rather than transaction pooling.
+- **Credential Hygiene (Never Expose in Shell History or Logs):**
+  - Never pass database URLs or passwords directly as literal command-line arguments or store them inside tracked files.
+  - On Linux/macOS, reference a `0600` `.pgpass` file via `PGPASSFILE` or prompt interactively into a process-scoped variable without echo (`read -rs`) and `unset` it immediately afterward.
+  - On Windows PowerShell, prompt via `Read-Host -AsSecureString` into a process-scoped variable (or `PGPASSFILE`) and clear it in a `finally` block (`Remove-Item Env:...`).
+- **Neon Branches & Logical Dumps:**
+  - Before risky schema migrations or manual administrative updates, create an isolated Neon branch (or logical `pg_dump -Fc --no-owner --no-privileges` archive stored outside Git in `./backups/` or encrypted off-host storage) using the **direct** connection URL.
+  - Verify restores against an isolated branch or temporary local PostgreSQL database before touching `production`.
