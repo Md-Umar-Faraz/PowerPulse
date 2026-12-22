@@ -1,0 +1,299 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Frontend (Tests, Typecheck & Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run frontend test suite
+        run: npm test
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build production bundle
+        run: npm run build
+
+  backend:
+    name: Backend (PostgreSQL Pytest Suite)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: powerpulse
+          POSTGRES_PASSWORD: powerpulse
+          POSTGRES_DB: powerpulse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U powerpulse -d powerpulse_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+
+      - name: Restore cached full ML model binaries
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: ml/models/*.joblib
+          key: ml-models-v1-${{ hashFiles('backend/scripts/fetch_models.py') }}-155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076
+
+      - name: Fetch and verify full model archive (cache miss)
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: |
+          python backend/scripts/fetch_models.py \
+            --url https://github.com/Md-Umar-Faraz/PowerPulse/releases/download/ml-models-v1/ml-models-v1.tar.gz \
+            --sha256 155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076 \
+            --profile full \
+            --dest ml/models
+
+      - name: Verify full model manifest and metadata integrity
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          models_dir = Path("ml/models")
+          expected_binaries = {
+              f"{family}_horizon_{h}h.joblib"
+              for family in ("GradientBoosting", "RandomForest")
+              for h in range(1, 25)
+          }
+          expected_meta = {
+              f"{family}_horizon_{h}h_meta.json"
+              for family in ("GradientBoosting", "RandomForest")
+              for h in range(1, 25)
+          }
+
+          actual_binaries = {p.name for p in models_dir.glob("*.joblib") if p.is_file() and p.stat().st_size > 0}
+          actual_meta = {p.name for p in models_dir.glob("*_meta.json") if p.is_file() and p.stat().st_size > 0}
+
+          assert actual_binaries == expected_binaries, f"Model binary mismatch: missing={sorted(expected_binaries - actual_binaries)}"
+          assert actual_meta == expected_meta, f"Metadata mismatch: missing={sorted(expected_meta - actual_meta)}"
+
+          for name in sorted(expected_meta):
+              data = json.loads((models_dir / name).read_text(encoding="utf-8"))
+              assert data.get("feature_names"), f"Missing feature_names in {name}"
+
+          print(f"Verified {len(actual_binaries)} model binaries and {len(actual_meta)} metadata files.")
+          PY
+
+      - name: Generate hourly_features.csv from hourly_energy.csv
+        run: |
+          python ml/feature_engineering.py
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+
+          features_path = Path("data/processed/hourly_features.csv")
+          assert features_path.is_file() and features_path.stat().st_size > 0, "Missing generated hourly_features.csv"
+          with features_path.open("r", encoding="utf-8") as f:
+              row_count = sum(1 for _ in csv.reader(f)) - 1
+          assert row_count == 34589, f"Expected 34589 feature rows, got {row_count}"
+          print(f"Verified {features_path} ({features_path.stat().st_size:,} bytes, {row_count:,} rows).")
+          PY
+
+      - name: Run full backend PostgreSQL test suite
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://powerpulse:powerpulse@localhost:5432/powerpulse_test
+          DATA_PROCESSED_DIR: data/processed
+          ML_MODELS_DIR: ml/models
+        run: python -m pytest backend/tests -v
+
+  ml:
+    name: ML Pipeline (Preprocessing & Model Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install ML test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install scikit-learn==1.9.1 scipy==1.18.1 pandas==3.1.0 numpy==2.5.4 joblib==1.5.3
+
+      - name: Restore cached full ML model binaries
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: ml/models/*.joblib
+          key: ml-models-v1-${{ hashFiles('backend/scripts/fetch_models.py') }}-155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076
+
+      - name: Fetch and verify full model archive (cache miss)
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: |
+          python backend/scripts/fetch_models.py \
+            --url https://github.com/Md-Umar-Faraz/PowerPulse/releases/download/ml-models-v1/ml-models-v1.tar.gz \
+            --sha256 155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076 \
+            --profile full \
+            --dest ml/models
+
+      - name: Verify full model manifest and metadata integrity
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          models_dir = Path("ml/models")
+          expected_binaries = {
+              f"{family}_horizon_{h}h.joblib"
+              for family in ("GradientBoosting", "RandomForest")
+              for h in range(1, 25)
+          }
+          expected_meta = {
+              f"{family}_horizon_{h}h_meta.json"
+              for family in ("GradientBoosting", "RandomForest")
+              for h in range(1, 25)
+          }
+
+          actual_binaries = {p.name for p in models_dir.glob("*.joblib") if p.is_file() and p.stat().st_size > 0}
+          actual_meta = {p.name for p in models_dir.glob("*_meta.json") if p.is_file() and p.stat().st_size > 0}
+
+          assert actual_binaries == expected_binaries, f"Model binary mismatch: missing={sorted(expected_binaries - actual_binaries)}"
+          assert actual_meta == expected_meta, f"Metadata mismatch: missing={sorted(expected_meta - actual_meta)}"
+
+          for name in sorted(expected_meta):
+              data = json.loads((models_dir / name).read_text(encoding="utf-8"))
+              assert data.get("feature_names"), f"Missing feature_names in {name}"
+
+          print(f"Verified {len(actual_binaries)} model binaries and {len(actual_meta)} metadata files.")
+          PY
+
+      - name: Restore cached UCI raw dataset
+        id: raw-data-cache
+        uses: actions/cache@v4
+        with:
+          path: data/raw/household_power_consumption.txt
+          key: uci-raw-235-4259c9d7ece5dbee9ab8d53682baac68d791c864f0f64a52b4043cb3b90894b7
+
+      - name: Download and extract official UCI dataset (cache miss)
+        if: steps.raw-data-cache.outputs.cache-hit != 'true'
+        run: |
+          python - <<'PY'
+          import os
+          import shutil
+          import tempfile
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+
+          url = "https://archive.ics.uci.edu/ml/machine-learning-databases/00235/household_power_consumption.zip"
+          target_path = Path("data/raw/household_power_consumption.txt")
+          target_path.parent.mkdir(parents=True, exist_ok=True)
+
+          with tempfile.TemporaryDirectory(prefix="uci_download_") as tmp_dir:
+              zip_path = Path(tmp_dir) / "household_power_consumption.zip"
+              req = urllib.request.Request(url, headers={"User-Agent": "PowerPulse-CI/1.0"})
+              with urllib.request.urlopen(req, timeout=180) as resp, zip_path.open("wb") as out:
+                  if resp.status != 200:
+                      raise RuntimeError(f"Unexpected HTTP status from UCI repository: {resp.status}")
+                  shutil.copyfileobj(resp, out, length=1024 * 1024)
+
+              with zipfile.ZipFile(zip_path, "r") as zf:
+                  if "household_power_consumption.txt" not in zf.namelist():
+                      raise RuntimeError(f"Expected dataset file missing from archive: {zf.namelist()}")
+                  tmp_out = Path(tmp_dir) / "household_power_consumption.txt"
+                  with zf.open("household_power_consumption.txt", "r") as src, tmp_out.open("wb") as dst:
+                      shutil.copyfileobj(src, dst, length=1024 * 1024)
+                  os.replace(tmp_out, target_path)
+          PY
+
+      - name: Verify UCI raw dataset size and SHA-256
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          raw_path = Path("data/raw/household_power_consumption.txt")
+          expected_size = 132960755
+          expected_sha256 = "4259c9d7ece5dbee9ab8d53682baac68d791c864f0f64a52b4043cb3b90894b7"
+
+          assert raw_path.is_file(), f"Missing raw dataset: {raw_path}"
+          actual_size = raw_path.stat().st_size
+          assert actual_size == expected_size, f"Expected {expected_size} bytes, got {actual_size}"
+
+          digest = hashlib.sha256()
+          with raw_path.open("rb") as f:
+              for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                  digest.update(chunk)
+          actual_sha256 = digest.hexdigest().lower()
+          assert actual_sha256 == expected_sha256, f"SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}"
+          print(f"Verified {raw_path} ({actual_size:,} bytes, SHA-256={actual_sha256}).")
+          PY
+
+      - name: Generate hourly_features.csv from hourly_energy.csv
+        run: |
+          python ml/feature_engineering.py
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+
+          features_path = Path("data/processed/hourly_features.csv")
+          assert features_path.is_file() and features_path.stat().st_size > 0, "Missing generated hourly_features.csv"
+          with features_path.open("r", encoding="utf-8") as f:
+              row_count = sum(1 for _ in csv.reader(f)) - 1
+          assert row_count == 34589, f"Expected 34589 feature rows, got {row_count}"
+          print(f"Verified {features_path} ({features_path.stat().st_size:,} bytes, {row_count:,} rows).")
+          PY
+
+      - name: Run preprocessing tests
+        run: python ml/test_preprocessing.py
+
+      - name: Run ML model tests
+        run: python ml/test_ml.py
