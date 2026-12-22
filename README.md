@@ -1,5 +1,7 @@
 # PowerPulse — Household Energy Analytics & 24-Hour Forecasting Platform
 
+[![CI](https://github.com/Md-Umar-Faraz/PowerPulse/actions/workflows/ci.yml/badge.svg)](https://github.com/Md-Umar-Faraz/PowerPulse/actions/workflows/ci.yml)
+
 **Live Demo:** [https://powerpulse-h55k.onrender.com](https://powerpulse-h55k.onrender.com) *(Hosted on Render Free + Neon Free PostgreSQL in Singapore; cold starts after 15 minutes of inactivity can take ~60 seconds on the first request.)*
 
 PowerPulse is a full-stack machine learning forecasting and energy analytics platform built around **48 horizon-specific scikit-learn models** (`GradientBoosting` and `RandomForest` across horizons `1h`–`24h`), a FastAPI REST API, PostgreSQL 16 persistence, Argon2id + rotating refresh-cookie authentication, and a responsive React + TypeScript dashboard.
@@ -270,8 +272,16 @@ Open `http://localhost:5173` (API docs at `http://localhost:8000/docs`).
   # PowerShell: (Get-ChildItem ml/models -Filter *.joblib).Count; (Get-ChildItem ml/models -Filter *_meta.json).Count
   ```
 - **Archive & Remote Build Support:**
-  - `python ml/package_models.py` builds the full 96-file deterministic archive (`dist/ml-models-v1.tar.gz`, `~256 MiB` / `268,887,419` bytes), and `python ml/package_models.py --profile gb-only` builds the 72-file deployment archive (`dist/ml-models-gb-v1.tar.gz`, `3,336,614` bytes: `24` GB binaries + `48` `*_meta.json`).
-  - Local Compose (`Path A`) bind-mounts `./ml/models` with all 48 `.joblib` models; remote/Render builds (`Path B` and the root [`Dockerfile`](Dockerfile)) download a checksum-verified archive via `MODEL_ARCHIVE_URL` + `MODEL_ARCHIVE_SHA256` using [`backend/scripts/fetch_models.py`](backend/scripts/fetch_models.py). The GB-only package is published as public GitHub Release [`ml-models-gb-v1`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-gb-v1).
+  - `python ml/package_models.py` builds the full 96-file deterministic archive (`dist/ml-models-v1.tar.gz`, `~256 MiB` / `268,887,419` bytes: `24` `GradientBoosting` + `24` `RandomForest` binaries + `48` `*_meta.json` for full local 48-model runs and CI), and `python ml/package_models.py --profile gb-only` builds the 72-file deployment archive (`dist/ml-models-gb-v1.tar.gz`, `3,336,614` bytes: `24` `GradientBoosting` binaries + `48` `*_meta.json` for 512 MB cloud deployments with `ENABLED_FORECAST_MODELS=GradientBoosting`).
+  - Both archives are published on GitHub Releases: [`ml-models-v1`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-v1) (full 48-model archive) and [`ml-models-gb-v1`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-gb-v1) (GB-only production archive). Local Compose (`Path A`) bind-mounts `./ml/models` with all 48 `.joblib` models; remote/Render builds (`Path B` and the root [`Dockerfile`](Dockerfile)) download a checksum-verified archive via `MODEL_ARCHIVE_URL` + `MODEL_ARCHIVE_SHA256` using [`backend/scripts/fetch_models.py`](backend/scripts/fetch_models.py).
+  - Restore all 48 `.joblib` binaries and 48 metadata files on a fresh clone using `backend/scripts/fetch_models.py`:
+    ```bash
+    python backend/scripts/fetch_models.py \
+      --url https://github.com/Md-Umar-Faraz/PowerPulse/releases/download/ml-models-v1/ml-models-v1.tar.gz \
+      --sha256 155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076 \
+      --profile full \
+      --dest ml/models
+    ```
 
 ### Run the Full Stack with Docker Compose (Development Overlay)
 1. Copy `config/.env.example` to `.env` (keep `DATABASE_URL=...@db:5432/powerpulse` for Docker networking and set `POSTGRES_PASSWORD` + `JWT_SECRET_KEY`).
@@ -345,10 +355,9 @@ python ml/test_ml.py
 
 ## 16. Future Improvements
 
-- **GitHub Actions CI/CD:** Automated pipeline running `pytest`, `Vitest`, `tsc --noEmit`, Docker builds, and security checks on every pull request.
 - **Distributed Rate Limiting & Caching:** Redis backend for multi-worker/multi-instance rate limiting and shared inference caching.
 - **Model Monitoring & Uncertainty Intervals:** Prediction quantile/interval bands (`p10`/`p90`), automated drift detection, and scheduled retraining/ONNX evaluation.
-- **Live Telemetry Ingestion:** Optional MQTT/REST meter-ingestion adapter and external release hosting for versioned model archives.
+- **Live Telemetry Ingestion:** Optional MQTT/REST smart-meter ingestion adapter for real-time household consumption feeds.
 
 ---
 
