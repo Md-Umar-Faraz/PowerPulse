@@ -86,6 +86,20 @@ export interface ConsumptionListResponse {
 export interface ForecastGenerateRequest {
   forecast_origin?: string | null
   model: ForecastModelOption
+  request_id?: string
+}
+
+export type ForecastCancelStatus =
+  | 'accepted'
+  | 'already_completed'
+  | 'already_cancelled'
+  | 'not_found'
+
+export interface ForecastCancelResponse {
+  request_id: string
+  status: ForecastCancelStatus
+  cancelled: boolean
+  message: string
 }
 
 export interface ForecastPointResponse {

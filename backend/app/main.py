@@ -31,6 +31,7 @@ from app.core.rate_limit import (
 )
 from app.db.session import init_db
 from app.ml.model_registry import ModelRegistry
+from app.services.forecast_control import ForecastCoordinator
 
 
 logger = logging.getLogger("powerpulse.api")
@@ -244,6 +245,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.db_engine = db_engine
     app.state.rate_limiter = SlidingWindowRateLimiter()
+    app.state.forecast_coordinator = ForecastCoordinator()
 
     app.add_middleware(
         TrustedHostMiddleware,
@@ -255,7 +257,7 @@ def create_app(
         allow_origins=resolved_settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Requested-With", "X-Request-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With", "X-Request-ID", "Idempotency-Key"],
         expose_headers=[
             "X-Request-ID",
             "Retry-After",

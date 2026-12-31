@@ -1,9 +1,10 @@
 import {
   apiClient,
-  COLD_START_REQUEST_TIMEOUT_MS,
+  type ColdStartGetOptions,
   completeAuthenticatedSession,
   extractApiError,
   FORECAST_REQUEST_TIMEOUT_MS,
+  getWithColdStartRetry,
   logoutSessionWithLock,
   refreshSessionWithLock,
 } from './client'
@@ -11,6 +12,7 @@ import type {
   AuthTokenResponse,
   ConsumptionListResponse,
   ConsumptionRecord,
+  ForecastCancelResponse,
   ForecastGenerateRequest,
   ForecastRunListResponse,
   ForecastRunResponse,
@@ -24,6 +26,14 @@ import type {
   UserResponse,
   UserRoleUpdateRequest,
 } from '../types/api'
+
+export function createForecastRequestId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  const suffix = Math.random().toString(16).slice(2, 10)
+  return `req-${Date.now().toString(36)}-${suffix}`
+}
 
 export interface ConsumptionQueryParams {
   start?: string
@@ -108,12 +118,9 @@ export const powerpulseApi = {
   },
 
   // Health
-  async getHealthLive(): Promise<LiveHealthResponse> {
+  async getHealthLive(options?: ColdStartGetOptions): Promise<LiveHealthResponse> {
     try {
-      const { data } = await apiClient.get<LiveHealthResponse>('/health/live', {
-        timeout: COLD_START_REQUEST_TIMEOUT_MS,
-      })
-      return data
+      return await getWithColdStartRetry<LiveHealthResponse>('/health/live', options)
     } catch (err) {
       throw extractApiError(err)
     }
@@ -129,12 +136,9 @@ export const powerpulseApi = {
   },
 
   // Consumption
-  async getConsumptionLatest(): Promise<ConsumptionRecord> {
+  async getConsumptionLatest(options?: ColdStartGetOptions): Promise<ConsumptionRecord> {
     try {
-      const { data } = await apiClient.get<ConsumptionRecord>('/api/v1/consumption/latest', {
-        timeout: COLD_START_REQUEST_TIMEOUT_MS,
-      })
-      return data
+      return await getWithColdStartRetry<ConsumptionRecord>('/api/v1/consumption/latest', options)
     } catch (err) {
       throw extractApiError(err)
     }
@@ -152,23 +156,48 @@ export const powerpulseApi = {
   // Forecasts
   async generateForecast(
     payload: ForecastGenerateRequest,
-    options?: { signal?: AbortSignal; timeoutMs?: number }
+    options?: {
+      signal?: AbortSignal
+      timeoutMs?: number
+      requestId?: string
+      idempotencyKey?: string
+    }
   ): Promise<ForecastRunResponse> {
     try {
       const resolvedTimeout =
         options?.timeoutMs ??
         (payload.model === 'RandomForest' ? FORECAST_REQUEST_TIMEOUT_MS : undefined)
+      const headers: Record<string, string> = {}
+      if (options?.requestId) {
+        headers['X-Request-ID'] = options.requestId
+      }
+      if (options?.idempotencyKey) {
+        headers['Idempotency-Key'] = options.idempotencyKey
+      }
+      const hasHeaders = Object.keys(headers).length > 0
       const requestConfig =
-        resolvedTimeout !== undefined || options?.signal !== undefined
+        resolvedTimeout !== undefined || options?.signal !== undefined || hasHeaders
           ? {
               ...(resolvedTimeout !== undefined ? { timeout: resolvedTimeout } : {}),
               ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+              ...(hasHeaders ? { headers } : {}),
             }
           : undefined
       const { data } = await apiClient.post<ForecastRunResponse>(
         '/api/v1/forecast/generate',
         payload,
         requestConfig
+      )
+      return data
+    } catch (err) {
+      throw extractApiError(err)
+    }
+  },
+
+  async cancelForecast(requestId: string): Promise<ForecastCancelResponse> {
+    try {
+      const { data } = await apiClient.post<ForecastCancelResponse>(
+        `/api/v1/forecast/${encodeURIComponent(requestId)}/cancel`
       )
       return data
     } catch (err) {
@@ -195,12 +224,9 @@ export const powerpulseApi = {
   },
 
   // Models
-  async getModelsInfo(): Promise<ModelsInfoResponse> {
+  async getModelsInfo(options?: ColdStartGetOptions): Promise<ModelsInfoResponse> {
     try {
-      const { data } = await apiClient.get<ModelsInfoResponse>('/api/v1/models', {
-        timeout: COLD_START_REQUEST_TIMEOUT_MS,
-      })
-      return data
+      return await getWithColdStartRetry<ModelsInfoResponse>('/api/v1/models', options)
     } catch (err) {
       throw extractApiError(err)
     }

@@ -6,6 +6,21 @@ const baseURL = rawBaseUrl !== undefined ? rawBaseUrl : ''
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000
 export const COLD_START_REQUEST_TIMEOUT_MS = 65000
+export const COLD_START_MAX_RETRIES = 2
+export const COLD_START_RETRY_DELAYS_MS = [1000, 2500] as const
+const MAX_COLD_START_RETRY_DELAY_MS = 3000
+
+const COLD_START_RETRY_ALLOWED_PATHS = new Set<string>([
+  '/health/live',
+  '/api/v1/consumption/latest',
+  '/api/v1/models',
+])
+
+export interface ColdStartGetOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  retryDelaysMs?: readonly number[]
+}
 
 const rawForecastTimeoutMs = Number(import.meta.env.VITE_FORECAST_TIMEOUT_MS)
 export const FORECAST_REQUEST_TIMEOUT_MS =
@@ -195,6 +210,101 @@ export const apiClient = axios.create({
     'Content-Type': 'application/json',
   },
 })
+
+function isAbortOrCancelError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  return (
+    axios.isCancel(err) ||
+    (axios.isAxiosError(err) && err.code === 'ERR_CANCELED') ||
+    (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError')
+  )
+}
+
+function isTransientColdStartStatus(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false
+  const status = err.response?.status
+  return status === 502 || status === 503
+}
+
+function waitForColdStartBackoff(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new axios.CanceledError('Request was cancelled.'))
+  }
+  if (delayMs <= 0) {
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new axios.CanceledError('Request was cancelled.'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Execute a cold-start GET on strictly allowlisted startup endpoints with bounded retries
+ * exclusively for transient 502/503 gateway responses within a single total timeout budget.
+ */
+export async function getWithColdStartRetry<T>(
+  path: string,
+  options?: ColdStartGetOptions
+): Promise<T> {
+  if (!COLD_START_RETRY_ALLOWED_PATHS.has(path)) {
+    throw new Error(`Cold-start retries are not permitted for endpoint: ${path}`)
+  }
+  if (options?.signal?.aborted) {
+    throw new axios.CanceledError('Request was cancelled.')
+  }
+
+  const totalBudgetMs =
+    options?.timeoutMs !== undefined && options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
+      : COLD_START_REQUEST_TIMEOUT_MS
+  const deadline = Date.now() + totalBudgetMs
+  const retryDelays = (options?.retryDelaysMs ?? COLD_START_RETRY_DELAYS_MS)
+    .slice(0, COLD_START_MAX_RETRIES)
+    .map((ms) => Math.max(0, Math.min(Math.floor(ms), MAX_COLD_START_RETRY_DELAY_MS)))
+
+  let attempt = 0
+  while (true) {
+    const attemptTimeoutMs = attempt === 0 ? totalBudgetMs : deadline - Date.now()
+    if (attempt > 0 && attemptTimeoutMs <= 0) {
+      throw new axios.AxiosError('Cold-start retry timeout budget exhausted.', 'ECONNABORTED')
+    }
+
+    try {
+      const { data } = await apiClient.get<T>(path, {
+        timeout: attemptTimeoutMs,
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      })
+      return data
+    } catch (err) {
+      if (isAbortOrCancelError(err, options?.signal)) {
+        throw err
+      }
+      if (!isTransientColdStartStatus(err) || attempt >= retryDelays.length) {
+        throw err
+      }
+
+      const remainingBeforeWait = deadline - Date.now()
+      const delayMs = retryDelays[attempt]
+      if (remainingBeforeWait <= delayMs || remainingBeforeWait <= 0) {
+        throw err
+      }
+
+      await waitForColdStartBackoff(delayMs, options?.signal)
+      if (deadline - Date.now() <= 0) {
+        throw err
+      }
+      attempt += 1
+    }
+  }
+}
 
 const AUTH_NO_REFRESH_PATHS = [
   '/api/v1/auth/login',

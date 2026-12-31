@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Loader2, Play, Sparkles, X } from 'lucide-react'
-import { powerpulseApi } from '../api/powerpulse'
+import { createForecastRequestId, powerpulseApi } from '../api/powerpulse'
 import { FORECAST_REQUEST_TIMEOUT_MS, NormalizedApiError } from '../api/client'
 import type { ForecastModelOption, ForecastRunResponse } from '../types/api'
 import {
@@ -33,16 +33,25 @@ export function EnergyForecastPage() {
   const [supportedModels, setSupportedModels] = useState<ConcreteForecastModel[] | null>(null)
 
   const [generating, setGenerating] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [initError, setInitError] = useState<NormalizedApiError | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
   const [error, setError] = useState<NormalizedApiError | null>(null)
   const [forecast, setForecast] = useState<ForecastRunResponse | null>(null)
   const submittingRef = useRef(false)
+  const cancellingRef = useRef(false)
+  const activeRequestIdRef = useRef<string | null>(null)
+  const generatePromiseRef = useRef<Promise<ForecastRunResponse> | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     return () => {
+      const pendingRequestId = activeRequestIdRef.current
+      activeRequestIdRef.current = null
       abortControllerRef.current?.abort()
+      if (pendingRequestId) {
+        void powerpulseApi.cancelForecast(pendingRequestId).catch(() => undefined)
+      }
     }
   }, [])
 
@@ -86,7 +95,7 @@ export function EnergyForecastPage() {
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (generating || submittingRef.current) return
+    if (generating || cancelling || submittingRef.current || cancellingRef.current) return
 
     setValidationError(null)
     setError(null)
@@ -113,44 +122,126 @@ export function EnergyForecastPage() {
       }
     }
 
+    const requestId = createForecastRequestId()
     submittingRef.current = true
+    cancellingRef.current = false
+    activeRequestIdRef.current = requestId
     setGenerating(true)
+    setCancelling(false)
     const controller = new AbortController()
     abortControllerRef.current = controller
-    const effectiveModel =
-      model === 'auto' ? resolvedAutoModel : model
+    const effectiveModel = model === 'auto' ? resolvedAutoModel : model
+    const normalizedOrigin = `${trimmedOrigin}:00`.slice(0, 19)
+    const runPromise = powerpulseApi.generateForecast(
+      {
+        forecast_origin: normalizedOrigin,
+        model,
+      },
+      {
+        signal: controller.signal,
+        requestId,
+        idempotencyKey: requestId,
+        ...(effectiveModel === 'RandomForest'
+          ? { timeoutMs: FORECAST_REQUEST_TIMEOUT_MS }
+          : {}),
+      }
+    )
+    generatePromiseRef.current = runPromise
+
     try {
-      const normalizedOrigin = `${trimmedOrigin}:00`.slice(0, 19)
-      const result = await powerpulseApi.generateForecast(
-        {
-          forecast_origin: normalizedOrigin,
-          model,
-        },
-        {
-          signal: controller.signal,
-          ...(effectiveModel === 'RandomForest'
-            ? { timeoutMs: FORECAST_REQUEST_TIMEOUT_MS }
-            : {}),
-        }
-      )
+      const result = await runPromise
       setForecast(result)
     } catch (err) {
-      setError(
+      const normalized =
         err instanceof NormalizedApiError
           ? err
           : new NormalizedApiError('Forecast generation failed.', 'unexpected_error')
-      )
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null
+      if (normalized.code === 'request_timeout') {
+        void powerpulseApi.cancelForecast(requestId).catch(() => undefined)
       }
-      submittingRef.current = false
-      setGenerating(false)
+      if (!cancellingRef.current) {
+        setError(normalized)
+      }
+    } finally {
+      if (generatePromiseRef.current === runPromise) {
+        generatePromiseRef.current = null
+      }
+      if (!cancellingRef.current) {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null
+        }
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestIdRef.current = null
+        }
+        submittingRef.current = false
+        setGenerating(false)
+      }
     }
   }
 
-  const handleCancelGenerate = () => {
+  const handleCancelGenerate = async () => {
+    const requestId = activeRequestIdRef.current
+    if (!requestId || cancellingRef.current) return
+
+    cancellingRef.current = true
+    setCancelling(true)
+
+    const pendingGenerate = generatePromiseRef.current
     abortControllerRef.current?.abort()
+
+    const cancelPromise = powerpulseApi.cancelForecast(requestId)
+    const [genOutcome, cancelOutcome] = await Promise.allSettled([
+      pendingGenerate ?? Promise.resolve(null),
+      cancelPromise,
+    ])
+
+    const generateSucceeded =
+      pendingGenerate !== null &&
+      genOutcome.status === 'fulfilled' &&
+      genOutcome.value !== null
+
+    if (!generateSucceeded) {
+      if (cancelOutcome.status === 'fulfilled') {
+        const { status } = cancelOutcome.value
+        if (status === 'accepted' || status === 'already_cancelled') {
+          setError(
+            new NormalizedApiError(
+              'Forecast generation was cancelled on the server.',
+              'request_cancelled'
+            )
+          )
+        } else if (status === 'already_completed') {
+          setError(
+            new NormalizedApiError(
+              'Request was aborted locally after the server had already completed the forecast. Check Forecast History for the saved run.',
+              'cancellation_already_completed'
+            )
+          )
+        } else {
+          setError(
+            new NormalizedApiError(
+              'Forecast request was aborted in the browser, but server-side cancellation could not be confirmed.',
+              'client_abort_unconfirmed'
+            )
+          )
+        }
+      } else {
+        setError(
+          new NormalizedApiError(
+            'Forecast request was aborted in the browser, but the server cancellation request failed.',
+            'client_abort_unconfirmed'
+          )
+        )
+      }
+    }
+
+    abortControllerRef.current = null
+    activeRequestIdRef.current = null
+    generatePromiseRef.current = null
+    cancellingRef.current = false
+    submittingRef.current = false
+    setCancelling(false)
+    setGenerating(false)
   }
 
   const unavailableModels = useMemo(
@@ -290,10 +381,15 @@ export function EnergyForecastPage() {
             <div className="flex items-end gap-2">
               <button
                 type="submit"
-                disabled={generating || !hasAnySupportedModel}
+                disabled={generating || cancelling || !hasAnySupportedModel}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
               >
-                {generating ? (
+                {cancelling ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Cancelling Forecast...
+                  </>
+                ) : generating ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     Generating 24h Forecast...
@@ -308,12 +404,13 @@ export function EnergyForecastPage() {
               {generating && (
                 <button
                   type="button"
+                  disabled={cancelling}
                   onClick={handleCancelGenerate}
                   aria-label="Cancel forecast request"
-                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  Cancel
+                  {cancelling ? 'Cancelling...' : 'Cancel'}
                 </button>
               )}
             </div>

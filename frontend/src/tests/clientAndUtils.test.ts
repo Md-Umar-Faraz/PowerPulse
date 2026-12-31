@@ -1019,4 +1019,113 @@ describe('Phase 13.4.1: Cross-Tab Web Locks, Epoch Guards & Logout Races', () =>
     )
     expect(cancelErr.code).toBe('request_cancelled')
   })
+
+  it('retries strictly allowlisted cold-start GET endpoints on transient 502/503 with bounded attempts', async () => {
+    installMockWebLocks()
+    const { getWithColdStartRetry } = await import('../api/client')
+
+    const seenPaths: string[] = []
+    let attempt = 0
+    apiClient.defaults.adapter = async (config) => {
+      seenPaths.push(`${(config.method ?? 'get').toUpperCase()} ${config.url}`)
+      attempt += 1
+      if (attempt === 1) {
+        throw makeAxiosHttpError(502, { message: 'Bad Gateway' }, config)
+      }
+      if (attempt === 2) {
+        throw makeAxiosHttpError(503, { message: 'Service Unavailable' }, config)
+      }
+      return {
+        data: { status: 'ok', app_name: 'PowerPulse', version: '1.0.0' },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+
+    const live = await powerpulseApi.getHealthLive({ retryDelaysMs: [1, 1] })
+    expect(live.status).toBe('ok')
+    expect(seenPaths).toEqual(['GET /health/live', 'GET /health/live', 'GET /health/live'])
+
+    // Persistent 502 stops strictly after 2 additional attempts (3 total) and preserves error status
+    attempt = 0
+    seenPaths.length = 0
+    apiClient.defaults.adapter = async (config) => {
+      seenPaths.push(`${(config.method ?? 'get').toUpperCase()} ${config.url}`)
+      throw makeAxiosHttpError(502, { message: 'Still starting' }, config)
+    }
+    await expect(powerpulseApi.getModelsInfo({ retryDelaysMs: [1, 1] })).rejects.toMatchObject({
+      name: 'NormalizedApiError',
+      status: 502,
+      code: 'http_error',
+    })
+    expect(seenPaths).toHaveLength(3)
+
+    // Non-allowlisted path rejects directly
+    await expect(getWithColdStartRetry('/api/v1/forecast')).rejects.toThrow(/not permitted/i)
+  })
+
+  it('never retries POST requests or non-502/503 errors, and respects AbortSignal and timeout budget', async () => {
+    installMockWebLocks()
+    let callCount = 0
+    apiClient.defaults.adapter = async (config) => {
+      callCount += 1
+      const status = config.headers?.['X-Test-Status'] ? Number(config.headers['X-Test-Status']) : 502
+      if (status === 408) {
+        throw Object.assign(new Error('timeout of 1000ms exceeded'), {
+          isAxiosError: true,
+          code: 'ECONNABORTED',
+          config,
+        })
+      }
+      throw makeAxiosHttpError(status, { detail: `err-${status}` }, config)
+    }
+
+    // POST forecast receiving 503 must NOT retry
+    await expect(
+      powerpulseApi.generateForecast({ forecast_origin: '2010-11-26T20:00:00', model: 'GradientBoosting' })
+    ).rejects.toMatchObject({ code: 'validation_error' })
+    expect(callCount).toBe(1)
+
+    // POST login receiving 502 must NOT retry
+    callCount = 0
+    await expect(
+      powerpulseApi.login({ email: 'a@b.com', password: 'secret' })
+    ).rejects.toMatchObject({ code: 'validation_error' })
+    expect(callCount).toBe(1)
+
+    // Allowlisted GET receiving 500 or 404 must NOT retry
+    callCount = 0
+    apiClient.defaults.adapter = async (config) => {
+      callCount += 1
+      throw makeAxiosHttpError(500, { detail: 'Internal error' }, config)
+    }
+    await expect(powerpulseApi.getConsumptionLatest({ retryDelaysMs: [1, 1] })).rejects.toMatchObject({
+      status: 500,
+    })
+    expect(callCount).toBe(1)
+
+    // AbortSignal stops backoff immediately without issuing retry request
+    callCount = 0
+    const controller = new AbortController()
+    apiClient.defaults.adapter = async (config) => {
+      callCount += 1
+      throw makeAxiosHttpError(502, { message: 'Bad Gateway' }, config)
+    }
+    const abortedPromise = powerpulseApi.getConsumptionLatest({
+      signal: controller.signal,
+      retryDelaysMs: [200, 200],
+    })
+    setTimeout(() => controller.abort(), 15)
+    await expect(abortedPromise).rejects.toMatchObject({ code: 'request_cancelled' })
+    expect(callCount).toBe(1)
+
+    // Timeout budget shorter than retry backoff stops immediately
+    callCount = 0
+    await expect(
+      powerpulseApi.getHealthLive({ timeoutMs: 20, retryDelaysMs: [500, 500] })
+    ).rejects.toMatchObject({ status: 502 })
+    expect(callCount).toBe(1)
+  })
 })

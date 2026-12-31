@@ -715,3 +715,420 @@ def test_forecast_session_lifecycle_cancellation_and_abandon_on_cancel_false(
 def _yield_session(engine):
     with Session(engine) as session:
         yield session
+
+
+def test_forecast_server_side_cancel_mid_rf_and_subsequent_recovery(
+    seeded_engine, monkeypatch
+) -> None:
+    """Explicit POST /forecast/{request_id}/cancel stops active RF inference cleanly without DB writes."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+        RATE_LIMIT_FORECAST_MAX=20,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    entered_h2 = threading.Event()
+    allow_h2_continue = threading.Event()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers_a = _register_and_get_headers(client, f"cancel_a_{uuid.uuid4().hex[:8]}@powerpulse.local")
+        headers_b = _register_and_get_headers(client, f"cancel_b_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        registry = app.state.model_registry
+        orig_get_model = registry.get_model
+
+        def _gated_get_model(model_name: str, horizon: int):
+            if model_name == "RandomForest" and horizon == 2:
+                entered_h2.set()
+                allow_h2_continue.wait(timeout=5.0)
+            return orig_get_model(model_name, horizon)
+
+        monkeypatch.setattr(registry, "get_model", _gated_get_model)
+
+        with Session(seeded_engine) as sess:
+            runs_before = sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_before = sess.scalar(select(func.count()).select_from(ForecastPoint))
+
+        req_id = f"rf-cancel-{uuid.uuid4().hex[:8]}"
+
+        def _run_rf():
+            return client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+                headers={**headers_a, "X-Request-ID": req_id},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut = pool.submit(_run_rf)
+            assert entered_h2.wait(timeout=10.0)
+
+            # Cross-user cancel isolation: User B cannot cancel or detect User A's forecast
+            cross_cancel = client.post(f"/api/v1/forecast/{req_id}/cancel", headers=headers_b)
+            assert cross_cancel.status_code == 200
+            assert cross_cancel.json()["status"] == "not_found"
+            assert cross_cancel.json()["cancelled"] is False
+
+            # User A cancels their active forecast -> accepted
+            cancel_resp = client.post(f"/api/v1/forecast/{req_id}/cancel", headers=headers_a)
+            assert cancel_resp.status_code == 200
+            assert cancel_resp.json()["status"] == "accepted"
+            assert cancel_resp.json()["cancelled"] is True
+
+            # Repeating cancel is safe/idempotent
+            cancel_again = client.post(f"/api/v1/forecast/{req_id}/cancel", headers=headers_a)
+            assert cancel_again.status_code == 200
+            assert cancel_again.json()["cancelled"] is True
+
+            allow_h2_continue.set()
+            gen_resp = fut.result(timeout=15.0)
+            assert gen_resp.status_code == 499
+            assert gen_resp.json()["error"]["code"] == "client_disconnected"
+
+        with Session(seeded_engine) as sess:
+            runs_after = sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_after = sess.scalar(select(func.count()).select_from(ForecastPoint))
+            assert runs_after == runs_before
+            assert points_after == points_before
+
+        with registry._rf_queue_lock:
+            assert registry._rf_in_flight == 0
+
+        # Subsequent forecast succeeds normally after cancellation settled
+        monkeypatch.setattr(registry, "get_model", orig_get_model)
+        recovery = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+            headers=headers_a,
+        )
+        assert recovery.status_code == 201
+        assert recovery.json()["horizon_count"] == 24
+
+
+def test_forecast_cancel_while_queued_cross_user_still_completes_and_auth_checks(
+    seeded_engine,
+) -> None:
+    """Queued RF request cancels cleanly on server signal; cross-user attempts never disrupt owner."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+        RF_MAX_CONCURRENT_FORECASTS=1,
+        RF_MAX_QUEUED_FORECASTS=2,
+        RF_QUEUE_WAIT_TIMEOUT_SECONDS=10.0,
+        RATE_LIMIT_FORECAST_MAX=20,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers_a = _register_and_get_headers(client, f"queue_a_{uuid.uuid4().hex[:8]}@powerpulse.local")
+        headers_b = _register_and_get_headers(client, f"queue_b_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        # Auth & validation checks on cancel endpoint
+        unauth = client.post("/api/v1/forecast/some-req-id/cancel")
+        assert unauth.status_code == 401
+
+        bad_id = client.post("/api/v1/forecast/..bad..id/cancel", headers=headers_a)
+        assert bad_id.status_code == 400
+        assert bad_id.json()["error"]["code"] == "invalid_request_identifier"
+
+        unknown = client.post(f"/api/v1/forecast/unknown-{uuid.uuid4().hex[:8]}/cancel", headers=headers_a)
+        assert unknown.status_code == 200
+        assert unknown.json()["status"] == "not_found"
+        assert unknown.json()["cancelled"] is False
+
+        registry = app.state.model_registry
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+
+        def _hold_rf_slot():
+            with registry.rf_execution_slot():
+                holder_acquired.set()
+                release_holder.wait(timeout=10.0)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            holder_fut = pool.submit(_hold_rf_slot)
+            assert holder_acquired.wait(timeout=5.0)
+
+            queued_req_id = f"rf-queued-{uuid.uuid4().hex[:8]}"
+            queued_fut = pool.submit(
+                lambda: client.post(
+                    "/api/v1/forecast/generate",
+                    json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+                    headers={**headers_a, "X-Request-ID": queued_req_id},
+                )
+            )
+
+            # Wait until coordinator registers queued_req_id and slot waiter enters queue
+            deadline = __import__("time").monotonic() + 5.0
+            while __import__("time").monotonic() < deadline:
+                with registry._rf_queue_lock:
+                    in_flight = registry._rf_in_flight
+                if in_flight >= 1:
+                    break
+                __import__("time").sleep(0.05)
+
+            # User B tries to cancel User A's queued forecast -> ignored
+            cross = client.post(f"/api/v1/forecast/{queued_req_id}/cancel", headers=headers_b)
+            assert cross.status_code == 200
+            assert cross.json()["status"] == "not_found"
+
+            # User A cancels while queued -> queued worker exits cleanly before slot acquisition
+            cancel_queued = client.post(f"/api/v1/forecast/{queued_req_id}/cancel", headers=headers_a)
+            assert cancel_queued.status_code == 200
+            assert cancel_queued.json()["status"] == "accepted"
+
+            queued_resp = queued_fut.result(timeout=10.0)
+            assert queued_resp.status_code == 499
+
+            release_holder.set()
+            holder_fut.result(timeout=5.0)
+
+        # Already-completed GB forecast returns already_completed cleanly
+        gb_req_id = f"gb-done-{uuid.uuid4().hex[:8]}"
+        gb_resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers={**headers_a, "X-Request-ID": gb_req_id},
+        )
+        assert gb_resp.status_code == 201
+        late_cancel = client.post(f"/api/v1/forecast/{gb_req_id}/cancel", headers=headers_a)
+        assert late_cancel.status_code == 200
+        assert late_cancel.json()["status"] == "already_completed"
+        assert late_cancel.json()["cancelled"] is False
+
+
+def test_forecast_commit_boundary_race_and_bounded_coordinator_cleanup(
+    seeded_engine,
+) -> None:
+    """Verify commit-boundary cancellation fence prevents orphan DB writes and bounded TTL cleanup works."""
+    import time as time_mod
+    from app.services.forecast_control import ForecastCoordinator
+    from app.services.forecast_service import generate_forecast
+
+    coord = ForecastCoordinator(terminal_ttl_seconds=0.2, max_entries=16)
+
+    # Bounded capacity & TTL expiry pruning
+    for idx in range(25):
+        uid = uuid.uuid4()
+        ex, _ = coord.register_or_replay(
+            user_id=uid,
+            request_id=f"req-{idx}",
+            idempotency_key=f"idem-{idx}",
+            request_fingerprint=("2010-11-26T20:00:00", "GradientBoosting"),
+        )
+        assert ex is not None
+        coord.mark_cancelled(ex)
+
+    assert coord.stats()["tracked_executions"] <= 16
+    assert coord.stats()["tracked_idempotency"] <= 16
+    time_mod.sleep(0.25)
+    uid_last = uuid.uuid4()
+    ex_last, _ = coord.register_or_replay(
+        user_id=uid_last,
+        request_id="req-after-ttl",
+        idempotency_key=None,
+        request_fingerprint=("2010-11-26T20:00:00", "GradientBoosting"),
+    )
+    assert coord.stats()["tracked_executions"] == 1
+    assert ex_last is not None
+    coord.mark_cancelled(ex_last)
+
+    # Commit-boundary fence: cancelling right before begin_commit aborts without persisting
+    from app.ml.model_registry import ModelRegistry
+
+    registry = ModelRegistry(
+        models_dir=get_settings().ML_MODELS_DIR,
+        preload_gb=True,
+        rf_cache_max_size=2,
+        enabled_models=("GradientBoosting",),
+    )
+    owner_id = uuid.uuid4()
+    fenced_exec, _ = coord.register_or_replay(
+        user_id=owner_id,
+        request_id="commit-fence-req",
+        idempotency_key=None,
+        request_fingerprint=("2010-11-26T20:00:00", "GradientBoosting"),
+    )
+    assert fenced_exec is not None
+
+    with Session(seeded_engine) as sess:
+        runs_before = sess.scalar(select(func.count()).select_from(ForecastRun))
+        res_cancel = coord.request_cancel(user_id=owner_id, request_id="commit-fence-req")
+        assert res_cancel.status == "accepted"
+
+        from app.core.exceptions import ClientDisconnectedError
+
+        with pytest.raises(ClientDisconnectedError):
+            generate_forecast(
+                sess,
+                registry,
+                forecast_origin=datetime(2010, 11, 26, 20, 0, 0),
+                requested_model="GradientBoosting",
+                coordinator=coord,
+                execution=fenced_exec,
+            )
+        runs_after = sess.scalar(select(func.count()).select_from(ForecastRun))
+        assert runs_after == runs_before
+
+    # Reverse commit-boundary race: once begin_commit enters 'completing', concurrent cancel waits and returns already_completed
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    ex_race, _ = coord.register_or_replay(
+        user_id=owner_id,
+        request_id="commit-settle-race",
+        idempotency_key=None,
+        request_fingerprint=("2010-11-26T20:00:00", "GradientBoosting"),
+    )
+    assert ex_race is not None
+    assert coord.begin_commit(ex_race, client_disconnected=False) is True
+
+    fake_run_resp = type("FakeRunResp", (), {"run_id": uuid.uuid4()})()
+    cancel_result_box: list[object] = []
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(lambda: coord.request_cancel(user_id=owner_id, request_id="commit-settle-race"))
+        time_mod.sleep(0.05)
+        coord.mark_completed(ex_race, fake_run_resp)  # type: ignore[arg-type]
+        cancel_res = fut.result(timeout=5.0)
+        cancel_result_box.append(cancel_res)
+
+    assert cancel_result_box[0].status == "already_completed"
+    assert cancel_result_box[0].cancelled is False
+
+
+def test_forecast_idempotency_deduplication_and_per_user_scoping(
+    seeded_engine, monkeypatch
+) -> None:
+    """Verify repeated Idempotency-Key replays cached run without re-running ML, rejects conflicts, and isolates users."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+        RATE_LIMIT_FORECAST_MAX=20,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers_a = _register_and_get_headers(client, f"idem_a_{uuid.uuid4().hex[:8]}@powerpulse.local")
+        headers_b = _register_and_get_headers(client, f"idem_b_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        with Session(seeded_engine) as sess:
+            runs_before = sess.scalar(select(func.count()).select_from(ForecastRun))
+
+        # Track actual generate_forecast invocations
+        import app.api.v1.forecast as forecast_api_mod
+
+        orig_generate = forecast_api_mod.generate_forecast
+        exec_count = 0
+
+        def _counting_generate(*args, **kwargs):
+            nonlocal exec_count
+            exec_count += 1
+            return orig_generate(*args, **kwargs)
+
+        monkeypatch.setattr(forecast_api_mod, "generate_forecast", _counting_generate)
+
+        shared_idem_key = f"idem-key-{uuid.uuid4().hex[:8]}"
+        first = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers={**headers_a, "Idempotency-Key": shared_idem_key},
+        )
+        assert first.status_code == 201
+        first_run_id = first.json()["run_id"]
+        assert exec_count == 1
+
+        # Replay with identical Idempotency-Key returns same run_id without extra ML run or DB row
+        replay = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers={**headers_a, "Idempotency-Key": shared_idem_key},
+        )
+        assert replay.status_code == 201
+        assert replay.json()["run_id"] == first_run_id
+        assert exec_count == 1
+
+        # Reusing same key with different origin/model is rejected cleanly with 409 Conflict
+        mismatch = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-08-15T12:00:00", "model": "GradientBoosting"},
+            headers={**headers_a, "Idempotency-Key": shared_idem_key},
+        )
+        assert mismatch.status_code == 409
+        assert mismatch.json()["error"]["code"] == "idempotency_key_conflict"
+
+        # Another user using the identical Idempotency-Key gets their own independent run
+        user_b_run = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers={**headers_b, "Idempotency-Key": shared_idem_key},
+        )
+        assert user_b_run.status_code == 201
+        assert user_b_run.json()["run_id"] != first_run_id
+        assert exec_count == 2
+
+        # Separate distinct submissions for identical (user, model, origin) remain allowed (no DB unique block)
+        distinct_second = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers=headers_a,
+        )
+        assert distinct_second.status_code == 201
+        assert distinct_second.json()["run_id"] != first_run_id
+        assert exec_count == 3
+
+        # Concurrent duplicate in-flight submission with same Idempotency-Key is rejected with 409
+        entered_gen = threading.Event()
+        allow_gen_finish = threading.Event()
+
+        def _blocking_generate(*args, **kwargs):
+            nonlocal exec_count
+            exec_count += 1
+            entered_gen.set()
+            allow_gen_finish.wait(timeout=5.0)
+            return orig_generate(*args, **kwargs)
+
+        monkeypatch.setattr(forecast_api_mod, "generate_forecast", _blocking_generate)
+        inflight_key = f"inflight-{uuid.uuid4().hex[:8]}"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                lambda: client.post(
+                    "/api/v1/forecast/generate",
+                    json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+                    headers={**headers_a, "Idempotency-Key": inflight_key},
+                )
+            )
+            assert entered_gen.wait(timeout=5.0)
+            dup = client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+                headers={**headers_a, "Idempotency-Key": inflight_key},
+            )
+            assert dup.status_code == 409
+            assert dup.json()["error"]["code"] == "duplicate_request_in_progress"
+            allow_gen_finish.set()
+            r1 = f1.result(timeout=10.0)
+            assert r1.status_code == 201
+
+        with Session(seeded_engine) as sess:
+            runs_after = sess.scalar(select(func.count()).select_from(ForecastRun))
+            assert runs_after == runs_before + 4

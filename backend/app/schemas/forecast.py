@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.services.forecast_control import normalize_control_identifier
+
 
 class ForecastGenerateRequest(BaseModel):
     forecast_origin: datetime | None = Field(
@@ -17,6 +19,11 @@ class ForecastGenerateRequest(BaseModel):
         default="auto",
         description="Model family to use. 'auto' resolves the selected default model.",
     )
+    request_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional client-generated request identifier for server-side cancellation.",
+    )
 
     @field_validator("forecast_origin")
     @classmethod
@@ -24,6 +31,18 @@ class ForecastGenerateRequest(BaseModel):
         if value is not None and value.tzinfo is not None:
             raise ValueError("forecast_origin must be a naive timestamp without timezone offset.")
         return value
+
+    @field_validator("request_id")
+    @classmethod
+    def _validate_request_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return normalize_control_identifier(value, field_name="request_id")
+        except Exception as exc:
+            raise ValueError(
+                "request_id must be 1-64 URL-safe characters without path traversal segments."
+            ) from exc
 
 
 class ForecastPointResponse(BaseModel):
@@ -64,3 +83,10 @@ class ForecastRunListResponse(BaseModel):
     limit: int
     offset: int
     items: list[ForecastRunSummary]
+
+
+class ForecastCancelResponse(BaseModel):
+    request_id: str
+    status: Literal["accepted", "already_completed", "already_cancelled", "not_found"]
+    cancelled: bool
+    message: str

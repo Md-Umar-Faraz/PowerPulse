@@ -278,10 +278,12 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
           forecast_origin: '2010-04-24T16:00:00',
           model: 'RandomForest',
         },
-        {
+        expect.objectContaining({
           signal: expect.any(AbortSignal),
           timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
-        }
+          requestId: expect.any(String),
+          idempotencyKey: expect.any(String),
+        })
       )
       expect(screen.getAllByRole('row')).toHaveLength(25)
     })
@@ -358,6 +360,12 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
             15
           )
         )
+      const cancelSpy = vi.spyOn(powerpulseApi, 'cancelForecast').mockResolvedValue({
+        request_id: 'req-1',
+        status: 'accepted',
+        cancelled: true,
+        message: 'Forecast cancellation requested.',
+      })
 
       const user = userEvent.setup()
       renderWithRouter(
@@ -374,9 +382,111 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
       expect(await screen.findByText(/loads 24 ensemble trees sequentially/i)).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /cancel forecast request/i }))
       expect(await screen.findByText('Code: request_cancelled')).toBeInTheDocument()
+      expect(cancelSpy).toHaveBeenCalledTimes(1)
 
       await user.click(screen.getByRole('button', { name: /generate forecast/i }))
       expect(await screen.findByText('Code: model_busy')).toBeInTheDocument()
+    })
+
+    it('prevents duplicate submissions while generating or cancelling, distinguishes cancel outcomes, and recovers', async () => {
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      vi.spyOn(powerpulseApi, 'getModelsInfo').mockResolvedValue(SAMPLE_MODELS_INFO)
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      const rfRun = makeForecastRun('run-after-cancel', 'RandomForest', '2010-11-26T20:00:00', 1.5)
+      let resolveSecondCancel!: (val: {
+        request_id: string
+        status: 'already_completed'
+        cancelled: boolean
+        message: string
+      }) => void
+
+      const generateSpy = vi
+        .spyOn(powerpulseApi, 'generateForecast')
+        .mockImplementationOnce(
+          (_payload, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                reject(new NormalizedApiError('Forecast request was cancelled.', 'request_cancelled'))
+              })
+            })
+        )
+        .mockImplementationOnce(
+          (_payload, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                reject(new NormalizedApiError('Forecast request was cancelled.', 'request_cancelled'))
+              })
+            })
+        )
+        .mockResolvedValueOnce(rfRun)
+
+      const cancelSpy = vi
+        .spyOn(powerpulseApi, 'cancelForecast')
+        .mockImplementationOnce(
+          (requestId) =>
+            new Promise((resolve) => {
+              resolveSecondCancel = resolve
+              expect(requestId).toBeTruthy()
+            })
+        )
+        .mockRejectedValueOnce(new NormalizedApiError('Cancel failed', 'network_error'))
+
+      const user = userEvent.setup()
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const modelSelect = await screen.findByLabelText('ML Model Family')
+      await user.selectOptions(modelSelect, 'RandomForest')
+
+      const submitBtn = screen.getByRole('button', { name: /generate forecast/i })
+      // Double-click generates only a single request
+      await user.dblClick(submitBtn)
+      expect(generateSpy).toHaveBeenCalledTimes(1)
+      const firstRequestId = generateSpy.mock.calls[0][1]?.requestId
+      expect(firstRequestId).toBeTruthy()
+      expect(generateSpy.mock.calls[0][1]?.idempotencyKey).toBe(firstRequestId)
+
+      // Start cancellation; while cancel endpoint is pending, submit remains disabled & blocked
+      const cancelBtn = await screen.findByRole('button', { name: /cancel forecast request/i })
+      await user.click(cancelBtn)
+      expect(cancelSpy).toHaveBeenCalledWith(firstRequestId)
+      expect(screen.getByText(/cancelling forecast/i)).toBeInTheDocument()
+      expect(cancelBtn).toBeDisabled()
+      await user.click(cancelBtn)
+      expect(generateSpy).toHaveBeenCalledTimes(1)
+
+      // When server reports already_completed, UI distinguishes it instead of claiming cancelled
+      resolveSecondCancel({
+        request_id: firstRequestId!,
+        status: 'already_completed',
+        cancelled: false,
+        message: 'Forecast request already completed and was persisted.',
+      })
+      expect(await screen.findByText('Code: cancellation_already_completed')).toBeInTheDocument()
+
+      // Subsequent submission works once settled, and failed server cancel reports client_abort_unconfirmed
+      await user.click(screen.getByRole('button', { name: /generate forecast/i }))
+      expect(generateSpy).toHaveBeenCalledTimes(2)
+      const secondRequestId = generateSpy.mock.calls[1][1]?.requestId
+      expect(secondRequestId).not.toBe(firstRequestId)
+
+      await user.click(await screen.findByRole('button', { name: /cancel forecast request/i }))
+      expect(await screen.findByText('Code: client_abort_unconfirmed')).toBeInTheDocument()
+
+      // Final submission recovers completely
+      await user.click(screen.getByRole('button', { name: /generate forecast/i }))
+      expect(await screen.findByText('run-after-cancel')).toBeInTheDocument()
+      expect(generateSpy).toHaveBeenCalledTimes(3)
     })
 
     it('A. keeps GradientBoosting, RandomForest, and Auto enabled when both families are supported', async () => {
@@ -512,6 +622,8 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
           },
           {
             signal: expect.any(AbortSignal),
+            requestId: expect.any(String),
+            idempotencyKey: expect.any(String),
             timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
           }
         )

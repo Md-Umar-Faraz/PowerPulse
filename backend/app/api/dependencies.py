@@ -25,6 +25,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.ml.model_registry import ModelRegistry
 from app.schemas.auth import UserLoginRequest
+from app.services.forecast_control import ForecastCoordinator
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -50,6 +51,15 @@ def get_rate_limiter(request: Request) -> SlidingWindowRateLimiter:
         limiter = SlidingWindowRateLimiter()
         request.app.state.rate_limiter = limiter
     return limiter
+
+
+def get_forecast_coordinator(request: Request) -> ForecastCoordinator:
+    """Retrieve the application ForecastCoordinator."""
+    coordinator = getattr(request.app.state, "forecast_coordinator", None)
+    if coordinator is None:
+        coordinator = ForecastCoordinator()
+        request.app.state.forecast_coordinator = coordinator
+    return coordinator
 
 
 def get_current_user(

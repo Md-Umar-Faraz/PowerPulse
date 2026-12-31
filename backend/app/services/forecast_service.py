@@ -27,6 +27,7 @@ from app.schemas.forecast import (
     ForecastRunSummary,
 )
 from app.services.consumption_service import get_latest_valid_observation
+from app.services.forecast_control import ForecastCoordinator, ForecastExecution
 from app.services.metrics_service import get_selected_model_name
 
 
@@ -64,6 +65,8 @@ def generate_forecast(
     requested_model: str = "auto",
     user_id: uuid.UUID | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    coordinator: ForecastCoordinator | None = None,
+    execution: ForecastExecution | None = None,
 ) -> ForecastRunResponse:
     """Build features, run 24-horizon inference, and atomically persist the forecast run."""
     selected_model = get_selected_model_name(db)
@@ -86,6 +89,9 @@ def generate_forecast(
             f"Enabled models: {', '.join(registry.enabled_models)}."
         )
 
+    if execution is not None and execution.is_cancel_requested():
+        raise ClientDisconnectedError("Forecast request was cancelled before feature construction.")
+
     origin = forecast_origin or get_latest_valid_observation(db).timestamp
     origin = origin.replace(tzinfo=None)
 
@@ -101,8 +107,20 @@ def generate_forecast(
             type(exc).__name__,
         )
 
-    # Skip cross-thread disconnect polling on sub-100ms GradientBoosting runs
-    effective_cancel_check = cancel_check if model_name == "RandomForest" else None
+    if execution is not None and execution.is_cancel_requested():
+        raise ClientDisconnectedError("Forecast request was cancelled before inference.")
+
+    # Skip cross-thread HTTP disconnect polling on sub-100ms GradientBoosting runs, while always
+    # honoring explicit lock-free server-side cancellation events.
+    if model_name == "RandomForest":
+        def effective_cancel_check() -> bool:
+            if execution is not None and execution.is_cancel_requested():
+                return True
+            return bool(cancel_check is not None and cancel_check())
+    elif execution is not None:
+        effective_cancel_check = execution.is_cancel_requested
+    else:
+        effective_cancel_check = None
 
     def _run_24h_inference() -> tuple[list[tuple[int, datetime, float]], float]:
         start_perf = time.perf_counter()
@@ -142,7 +160,11 @@ def generate_forecast(
     else:
         predictions, elapsed_ms = _run_24h_inference()
 
-    if effective_cancel_check is not None and effective_cancel_check():
+    client_disconnected = bool(effective_cancel_check()) if effective_cancel_check is not None else False
+    if coordinator is not None and execution is not None:
+        if not coordinator.begin_commit(execution, client_disconnected=client_disconnected):
+            raise ClientDisconnectedError("Forecast request was cancelled by the client.")
+    elif client_disconnected:
         raise ClientDisconnectedError("Forecast request was cancelled by the client.")
 
     # Persist run + 24 points atomically in a single transaction
@@ -167,11 +189,15 @@ def generate_forecast(
         db.add(run)
         db.commit()
         db.refresh(run)
+        response = _to_run_response(run, selected_model)
+        if coordinator is not None and execution is not None:
+            coordinator.mark_completed(execution, response)
+        return response
     except Exception:
         db.rollback()
+        if coordinator is not None and execution is not None:
+            coordinator.mark_failed(execution)
         raise
-
-    return _to_run_response(run, selected_model)
 
 
 def list_forecast_runs(
