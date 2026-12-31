@@ -1,25 +1,48 @@
 import React from 'react'
 
-type BadgeVariant = 'emerald' | 'sky' | 'amber' | 'rose' | 'slate'
+export type BadgeVariant =
+  | 'brand'
+  | 'navy'
+  | 'steel'
+  | 'positive'
+  | 'warning'
+  | 'danger'
+  | 'neutral'
+  // Backward-compatible semantic aliases
+  | 'emerald'
+  | 'sky'
+  | 'amber'
+  | 'rose'
+  | 'slate'
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
-  emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-950/60 dark:text-emerald-400 dark:ring-emerald-500/30',
-  sky: 'bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-950/60 dark:text-sky-400 dark:ring-sky-500/30',
-  amber: 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-950/60 dark:text-amber-400 dark:ring-amber-500/30',
-  rose: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-950/60 dark:text-rose-400 dark:ring-rose-500/30',
-  slate: 'bg-slate-100 text-slate-700 ring-slate-500/20 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600/40',
+  brand: 'bg-pp-primary text-pp-primary-fg border border-transparent',
+  navy: 'bg-pp-accent-soft text-pp-accent-soft-fg border border-pp-border',
+  steel: 'bg-pp-muted text-pp-text border border-pp-border',
+  positive: 'bg-pp-success-bg text-pp-success border border-pp-success-border',
+  warning: 'bg-pp-warning-bg text-pp-warning border border-pp-warning-border',
+  danger: 'bg-pp-danger-bg text-pp-danger border border-pp-danger-border',
+  neutral: 'bg-pp-muted text-pp-text-secondary border border-pp-border-subtle',
+  // Mapped aliases ensuring zero harsh neon or off-brand hues
+  emerald: 'bg-pp-accent-soft text-pp-accent-soft-fg border border-pp-border',
+  sky: 'bg-pp-muted text-pp-text-secondary border border-pp-border',
+  amber: 'bg-pp-warning-bg text-pp-warning border border-pp-warning-border',
+  rose: 'bg-pp-danger-bg text-pp-danger border border-pp-danger-border',
+  slate: 'bg-pp-muted text-pp-text-secondary border border-pp-border-subtle',
 }
 
 export function Badge({
   children,
-  variant = 'slate',
+  variant = 'neutral',
+  className = '',
 }: {
   children: React.ReactNode
   variant?: BadgeVariant
+  className?: string
 }) {
   return (
     <span
-      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${VARIANT_CLASSES[variant]}`}
+      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-[0.01em] whitespace-nowrap ${VARIANT_CLASSES[variant]} ${className}`}
     >
       {children}
     </span>

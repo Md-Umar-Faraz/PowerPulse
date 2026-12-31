@@ -12,6 +12,7 @@ import {
 import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
 import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
@@ -312,10 +313,7 @@ export function EnergyForecastPage() {
         <form onSubmit={handleGenerate} noValidate className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label
-                htmlFor="forecast-origin-input"
-                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-              >
+              <label htmlFor="forecast-origin-input" className="pp-label">
                 Forecast Origin (Naive Dataset Timestamp)
               </label>
               <input
@@ -329,15 +327,12 @@ export function EnergyForecastPage() {
                   setOrigin(e.target.value)
                   if (validationError) setValidationError(null)
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="pp-input-sm mt-1"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="forecast-model-select"
-                className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-              >
+              <label htmlFor="forecast-model-select" className="pp-label">
                 ML Model Family
               </label>
               <select
@@ -348,7 +343,7 @@ export function EnergyForecastPage() {
                   unavailableModels.length > 0 ? 'forecast-model-availability-note' : undefined
                 }
                 onChange={(e) => setModel(e.target.value as ForecastModelOption)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="pp-input-sm mt-1"
               >
                 <option value="auto" disabled={!hasAnySupportedModel}>
                   {autoOptionLabel}
@@ -368,7 +363,7 @@ export function EnergyForecastPage() {
               {unavailableModels.length > 0 && (
                 <p
                   id="forecast-model-availability-note"
-                  className="mt-1 text-[11px] text-slate-500 dark:text-slate-400"
+                  className="mt-1 text-[11px] text-pp-text-secondary"
                 >
                   {unavailableModels.join(', ')} unavailable for live inference in this deployment.
                   {resolvedAutoModel
@@ -379,10 +374,11 @@ export function EnergyForecastPage() {
             </div>
 
             <div className="flex items-end gap-2">
-              <button
+              <Button
                 type="submit"
+                variant="primary"
                 disabled={generating || cancelling || !hasAnySupportedModel}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                className="w-full py-2"
               >
                 {cancelling ? (
                   <>
@@ -396,18 +392,18 @@ export function EnergyForecastPage() {
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4" aria-hidden="true" />
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
                     Generate Forecast
                   </>
                 )}
-              </button>
+              </Button>
               {generating && (
                 <button
                   type="button"
                   disabled={cancelling}
                   onClick={handleCancelGenerate}
                   aria-label="Cancel forecast request"
-                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-pp-border bg-pp-surface px-3 py-2 text-xs font-medium text-pp-text transition-colors hover:bg-pp-muted disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   {cancelling ? 'Cancelling...' : 'Cancel'}
@@ -415,14 +411,17 @@ export function EnergyForecastPage() {
               )}
             </div>
           </div>
-          {generating && (model === 'RandomForest' || (model === 'auto' && resolvedAutoModel === 'RandomForest')) && (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              RandomForest loads 24 ensemble trees sequentially and may take 10–30 seconds on free-tier instances.
-            </p>
-          )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          {generating &&
+            (model === 'RandomForest' ||
+              (model === 'auto' && resolvedAutoModel === 'RandomForest')) && (
+              <div className="rounded-lg border border-pp-border bg-pp-subtle px-3 py-2 text-[11px] text-pp-text-secondary">
+                RandomForest loads 24 ensemble trees sequentially and may take 10–30 seconds on free-tier instances.
+              </div>
+            )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-pp-text-muted">
               Presets:
             </span>
             {ORIGIN_PRESETS.map((preset) => (
@@ -435,7 +434,7 @@ export function EnergyForecastPage() {
                   setOrigin(preset.value)
                   if (validationError) setValidationError(null)
                 }}
-                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                className="rounded-lg border border-pp-border bg-pp-muted px-2.5 py-1 text-[11px] font-medium text-pp-text-secondary transition-colors hover:border-pp-accent hover:text-pp-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {preset.label}
               </button>
@@ -455,10 +454,7 @@ export function EnergyForecastPage() {
 
       {validationError && (
         <div id="forecast-origin-error">
-          <ErrorBanner
-            title="Invalid Forecast Origin"
-            message={validationError}
-          />
+          <ErrorBanner title="Invalid Forecast Origin" message={validationError} />
         </div>
       )}
 
@@ -473,51 +469,53 @@ export function EnergyForecastPage() {
       {forecast ? (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Run ID</p>
-              <p className="mt-1 truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+            <Card bodyClassName="p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-pp-text-secondary">
+                Run ID
+              </p>
+              <p className="mt-1.5 truncate font-mono text-xs font-semibold text-pp-text">
                 {forecast.run_id}
               </p>
-              <div className="mt-2 flex items-center gap-2">
-                <Badge variant={forecast.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <Badge variant={forecast.model_name === 'GradientBoosting' ? 'navy' : 'steel'}>
                   {forecast.model_name}
                 </Badge>
-                {forecast.is_selected_default && <Badge variant="amber">Selected Default</Badge>}
+                {forecast.is_selected_default && <Badge variant="warning">Selected Default</Badge>}
               </div>
             </Card>
 
-            <Card>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <Card bodyClassName="p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-pp-text-secondary">
                 24h Total Predicted
               </p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
+              <p className="mt-1.5 font-mono text-xl font-bold text-pp-text tabular-nums">
                 {formatKwh(summary?.total, 2)}
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-xs text-pp-text-secondary tabular-nums">
                 Avg {formatKwh(summary?.avg)} / hr
               </p>
             </Card>
 
-            <Card>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <Card bodyClassName="p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-pp-text-secondary">
                 Peak / Minimum Horizon
               </p>
-              <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+              <p className="mt-1.5 text-sm font-semibold text-pp-text tabular-nums">
                 Peak: {formatKwh(summary?.peak.predicted_energy_kwh)} ({summary?.peak.horizon})
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-xs text-pp-text-secondary tabular-nums">
                 Min: {formatKwh(summary?.trough.predicted_energy_kwh)} ({summary?.trough.horizon})
               </p>
             </Card>
 
-            <Card>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <Card bodyClassName="p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-pp-text-secondary">
                 Execution Metadata
               </p>
-              <p className="mt-1 font-mono text-xs font-semibold text-slate-900 dark:text-white">
+              <p className="mt-1.5 font-mono text-xs font-semibold text-pp-text tabular-nums">
                 Origin: {formatNaiveTimestamp(forecast.forecast_origin)}
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-xs text-pp-text-secondary tabular-nums">
                 {forecast.inference_time_ms.toFixed(1)} ms · {formatUtcTimestamp(forecast.created_at)}
               </p>
             </Card>
@@ -527,31 +525,34 @@ export function EnergyForecastPage() {
             title="24-Hour Predicted Consumption Curve"
             subtitle={`Direct multi-horizon predictions (T+1h through T+24h) using ${forecast.model_name}`}
             action={
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> {forecast.horizon_count} Horizons Persisted
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-pp-border bg-pp-subtle px-2.5 py-1 text-[11px] font-semibold text-pp-text">
+                <Sparkles className="h-3 w-3 text-pp-accent" aria-hidden="true" />
+                {forecast.horizon_count} Horizons Persisted
               </span>
             }
           >
             <EnergyChart
               data={forecastChartData}
-              color="#10b981"
+              variant="forecast"
+              modelName={forecast.model_name}
               seriesName="Predicted"
-              height={320}
+              showForecastBoundary
+              height={330}
             />
           </Card>
 
           <Card
             title="Hourly Forecast Breakdown (All 24 Horizons)"
             action={
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={handleExportCsv}
                 disabled={generating || !forecast || forecast.points.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                icon={<Download className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 Export CSV
-              </button>
+              </Button>
             }
           >
             <ForecastPointsTable points={forecast.points} valueHeader="Predicted Consumption (kWh)" />

@@ -2,9 +2,137 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: light;
+
+  /* Brand & Structural Palette — Light (White + Deep Navy + Steel Blue) */
+  --pp-bg: #FFFFFF;
+  --pp-surface: #FFFFFF;
+  --pp-surface-elevated: #FFFFFF;
+  --pp-surface-subtle: #EAF0F7;
+  --pp-surface-muted: #F5F8FB;
+  --pp-sidebar-bg: #FFFFFF;
+  --pp-header-bg: rgba(255, 255, 255, 0.92);
+  --pp-logo-cutout: #FFFFFF;
+
+  --pp-border: #DFE5ED;
+  --pp-border-subtle: #EBF0F5;
+
+  --pp-text: #17243D;
+  --pp-text-secondary: #64748B;
+  --pp-text-muted: #7B8A9E;
+
+  --pp-primary: #17243D;
+  --pp-primary-hover: #0F192B;
+  --pp-primary-fg: #FFFFFF;
+
+  --pp-accent: #54718F;
+  --pp-accent-hover: #415B75;
+  --pp-accent-soft: #EAF0F7;
+  --pp-accent-soft-fg: #17243D;
+  --pp-accent-ring: #54718F;
+
+  /* Restrained Status Tokens */
+  --pp-success: #1D5C4B;
+  --pp-success-bg: #ECF5F2;
+  --pp-success-border: #BFE0D5;
+
+  --pp-warning: #8A5B00;
+  --pp-warning-bg: #FDF6E3;
+  --pp-warning-border: #EED597;
+
+  --pp-danger: #B42318;
+  --pp-danger-bg: #FEF3F2;
+  --pp-danger-border: #F4C7C3;
+
+  /* Chart Tokens */
+  --pp-chart-primary: #17243D;
+  --pp-chart-secondary: #54718F;
+  --pp-chart-blue: #2D8CBA;
+  --pp-chart-teal: #269B83;
+  --pp-chart-amber: #D49A35;
+  --pp-chart-purple: #8064A9;
+  --pp-chart-baseline: #D49A35;
+  --pp-chart-grid: #E6ECF2;
+  --pp-chart-axis: #64748B;
+  --pp-chart-tooltip-bg: #FFFFFF;
+  --pp-chart-tooltip-border: #DFE5ED;
+
+  /* Elevation */
+  --pp-shadow-card: 0 1px 2px rgba(23, 36, 61, 0.04), 0 1px 3px rgba(23, 36, 61, 0.02);
+  --pp-shadow-elevated: 0 10px 28px rgba(23, 36, 61, 0.09);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Brand & Structural Palette — Dark (Near Black + Warm Yellow) */
+  --pp-bg: #101114;
+  --pp-surface: #202329;
+  --pp-surface-elevated: #272A32;
+  --pp-surface-subtle: #181A1F;
+  --pp-surface-muted: #1A1D22;
+  --pp-sidebar-bg: #14161A;
+  --pp-header-bg: rgba(16, 17, 20, 0.9);
+  --pp-logo-cutout: #14161A;
+
+  --pp-border: #34363C;
+  --pp-border-subtle: #2A2D33;
+
+  --pp-text: #F5F5F5;
+  --pp-text-secondary: #A9ADB5;
+  --pp-text-muted: #868B96;
+
+  --pp-primary: #F5C542;
+  --pp-primary-hover: #E2B330;
+  --pp-primary-fg: #101114;
+
+  --pp-accent: #F5C542;
+  --pp-accent-hover: #FFD25C;
+  --pp-accent-soft: rgba(245, 197, 66, 0.12);
+  --pp-accent-soft-fg: #F5C542;
+  --pp-accent-ring: #F5C542;
+
+  /* Restrained Status Tokens */
+  --pp-success: #8AC8B1;
+  --pp-success-bg: rgba(138, 200, 177, 0.12);
+  --pp-success-border: rgba(138, 200, 177, 0.28);
+
+  --pp-warning: #F5C542;
+  --pp-warning-bg: rgba(245, 197, 66, 0.14);
+  --pp-warning-border: rgba(245, 197, 66, 0.34);
+
+  --pp-danger: #F1998E;
+  --pp-danger-bg: rgba(217, 79, 64, 0.14);
+  --pp-danger-border: rgba(241, 153, 142, 0.34);
+
+  /* Chart Tokens */
+  --pp-chart-primary: #F5C542;
+  --pp-chart-secondary: #69A9E8;
+  --pp-chart-blue: #69A9E8;
+  --pp-chart-teal: #55C6A5;
+  --pp-chart-amber: #E69A52;
+  --pp-chart-purple: #B69AE8;
+  --pp-chart-baseline: #E87979;
+  --pp-chart-grid: #2C2F36;
+  --pp-chart-axis: #A9ADB5;
+  --pp-chart-tooltip-bg: #272A32;
+  --pp-chart-tooltip-border: #3A3D45;
+
+  /* Elevation */
+  --pp-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --pp-shadow-elevated: 0 12px 30px rgba(0, 0, 0, 0.5);
+}
+
 @layer base {
+  html,
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    background-color: var(--pp-bg);
+    color: var(--pp-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
 
   a:focus-visible,
@@ -12,6 +140,60 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    @apply outline-none ring-2 ring-emerald-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-950;
+    outline: 2px solid var(--pp-accent-ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  .pp-label {
+    @apply block text-xs font-medium text-pp-text-secondary;
+  }
+
+  .pp-input {
+    @apply w-full rounded-lg border border-pp-border bg-pp-surface px-3 py-2 text-sm text-pp-text placeholder:text-pp-text-muted transition-colors focus:border-pp-accent focus:outline-none focus:ring-1 focus:ring-pp-accent disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .pp-input-sm {
+    @apply w-full rounded-lg border border-pp-border bg-pp-surface px-3 py-2 text-xs text-pp-text placeholder:text-pp-text-muted transition-colors focus:border-pp-accent focus:outline-none focus:ring-1 focus:ring-pp-accent disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .pp-select {
+    @apply rounded-lg border border-pp-border bg-pp-surface px-3 py-1.5 text-xs font-medium text-pp-text transition-colors focus:border-pp-accent focus:outline-none focus:ring-1 focus:ring-pp-accent disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .pp-table {
+    @apply w-full text-left text-xs;
+  }
+
+  .pp-table thead {
+    @apply border-b border-pp-border bg-pp-surface text-pp-text-secondary;
+  }
+
+  .pp-table th {
+    @apply whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase tracking-[0.04em];
+  }
+
+  .pp-table tbody {
+    @apply divide-y divide-pp-border-subtle;
+  }
+
+  .pp-table tbody tr {
+    @apply transition-colors hover:bg-pp-muted;
+  }
+
+  .pp-table td {
+    @apply px-3 py-2.5 text-pp-text;
   }
 }

@@ -7,6 +7,7 @@ import type { ReadyHealthResponse, UserResponse, UserRole } from '../types/api'
 import { formatUtcTimestamp } from '../utils/format'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
 
 const PAGE_SIZE = 20
@@ -159,19 +160,21 @@ export function AdminUsersPage() {
         title="System Readiness"
         subtitle="Backend database connectivity and ML model cache status"
         action={
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
             onClick={loadHealth}
             disabled={healthLoading}
             aria-label="Refresh system readiness"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            icon={
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            }
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
             {healthLoading ? 'Refreshing...' : 'Refresh'}
-          </button>
+          </Button>
         }
       >
         {healthLoading && !health ? (
@@ -184,20 +187,20 @@ export function AdminUsersPage() {
           />
         ) : health ? (
           <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <span className="text-slate-500 dark:text-slate-400">API Readiness</span>
-              <div className="mt-1.5">
-                <Badge variant={isApiReady ? 'emerald' : 'rose'}>
+            <div className="rounded-lg border border-pp-border-subtle bg-pp-muted p-3.5">
+              <span className="text-[11px] font-medium text-pp-text-secondary">API Readiness</span>
+              <div className="mt-2">
+                <Badge variant={isApiReady ? 'positive' : 'danger'}>
                   {isApiReady ? 'Ready' : 'Unavailable'}
                 </Badge>
               </div>
             </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <span className="text-slate-500 dark:text-slate-400">PostgreSQL</span>
-              <div className="mt-1.5">
+            <div className="rounded-lg border border-pp-border-subtle bg-pp-muted p-3.5">
+              <span className="text-[11px] font-medium text-pp-text-secondary">PostgreSQL</span>
+              <div className="mt-2">
                 <Badge
                   variant={
-                    dbConnected === true ? 'emerald' : dbConnected === false ? 'rose' : 'slate'
+                    dbConnected === true ? 'positive' : dbConnected === false ? 'danger' : 'neutral'
                   }
                 >
                   {dbConnected === true
@@ -208,15 +211,19 @@ export function AdminUsersPage() {
                 </Badge>
               </div>
             </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <span className="text-slate-500 dark:text-slate-400">GradientBoosting Cache</span>
-              <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-lg border border-pp-border-subtle bg-pp-muted p-3.5">
+              <span className="text-[11px] font-medium text-pp-text-secondary">
+                GradientBoosting Cache
+              </span>
+              <p className="mt-1.5 font-mono text-sm font-bold text-pp-text tabular-nums">
                 {gbLoadedCount !== null ? `${gbLoadedCount} loaded` : '—'}
               </p>
             </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <span className="text-slate-500 dark:text-slate-400">RandomForest Cache</span>
-              <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-lg border border-pp-border-subtle bg-pp-muted p-3.5">
+              <span className="text-[11px] font-medium text-pp-text-secondary">
+                RandomForest Cache
+              </span>
+              <p className="mt-1.5 font-mono text-sm font-bold text-pp-text tabular-nums">
                 {rfCachedCount !== null || rfCacheMaxSize !== null
                   ? `${rfCachedCount ?? '—'} / ${rfCacheMaxSize ?? '—'} cached`
                   : '—'}
@@ -247,40 +254,44 @@ export function AdminUsersPage() {
         {users.length > 0 ? (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <table className="pp-table">
+                <thead>
                   <tr>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 pl-0 font-medium">Name</th>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 font-medium">Email</th>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 font-medium">Role</th>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 font-medium">Status</th>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 font-medium">Created</th>
-                    <th scope="col" className="whitespace-nowrap px-2.5 pb-2.5 pr-0 text-right font-medium">Actions</th>
+                    <th scope="col" className="!pl-0">Name</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Created</th>
+                    <th scope="col" className="!pr-0 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                <tbody>
                   {users.map((u) => {
                     const isSelf = u.id === currentUser?.id
                     const isBusy = updatingId === u.id
                     const isConfirmingDeactivate = pendingDeactivateId === u.id
                     return (
                       <tr key={u.id}>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 pl-0 font-medium text-slate-900 dark:text-white">
+                        <td className="whitespace-nowrap !pl-0 font-semibold text-pp-text">
                           {u.full_name}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-slate-600 dark:text-slate-300">{u.email}</td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5">
-                          <Badge variant={u.role === 'admin' ? 'amber' : 'slate'}>{u.role}</Badge>
+                        <td className="whitespace-nowrap font-mono text-pp-text-secondary">
+                          {u.email}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5">
-                          <Badge variant={u.is_active ? 'emerald' : 'rose'}>
+                        <td className="whitespace-nowrap">
+                          <Badge variant={u.role === 'admin' ? 'warning' : 'neutral'}>
+                            {u.role}
+                          </Badge>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <Badge variant={u.is_active ? 'positive' : 'danger'}>
                             {u.is_active ? 'Active' : 'Inactive'}
                           </Badge>
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-slate-500 dark:text-slate-400">
+                        <td className="whitespace-nowrap text-pp-text-secondary tabular-nums">
                           {formatUtcTimestamp(u.created_at)}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 pr-0 text-right">
+                        <td className="whitespace-nowrap !pr-0 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             <button
                               type="button"
@@ -291,7 +302,7 @@ export function AdminUsersPage() {
                               }
                               disabled={isSelf || isBusy}
                               onClick={() => handleToggleRole(u)}
-                              className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                              className="rounded-md border border-pp-border bg-pp-surface px-2.5 py-1 text-[11px] font-medium text-pp-text transition-colors hover:bg-pp-muted disabled:opacity-40"
                             >
                               {u.role === 'admin' ? 'Set User' : 'Promote Admin'}
                             </button>
@@ -304,7 +315,7 @@ export function AdminUsersPage() {
                                     aria-label={`Confirm deactivation of ${u.full_name} (${u.email})`}
                                     disabled={isSelf || isBusy}
                                     onClick={() => handleSetActiveStatus(u, false)}
-                                    className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                                    className="rounded-md border border-pp-danger-border bg-pp-danger-bg px-2.5 py-1 text-[11px] font-semibold text-pp-danger hover:opacity-90 disabled:opacity-40"
                                   >
                                     Confirm Deactivate
                                   </button>
@@ -313,7 +324,7 @@ export function AdminUsersPage() {
                                     aria-label={`Cancel deactivation of ${u.full_name} (${u.email})`}
                                     disabled={isBusy}
                                     onClick={() => setPendingDeactivateId(null)}
-                                    className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    className="rounded-md border border-pp-border bg-pp-surface px-2.5 py-1 text-[11px] font-medium text-pp-text-secondary hover:bg-pp-muted disabled:opacity-40"
                                   >
                                     Cancel
                                   </button>
@@ -324,7 +335,7 @@ export function AdminUsersPage() {
                                   aria-label={`Deactivate ${u.full_name} (${u.email})`}
                                   disabled={isSelf || isBusy}
                                   onClick={() => setPendingDeactivateId(u.id)}
-                                  className="rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                                  className="rounded-md border border-pp-danger-border bg-pp-surface px-2.5 py-1 text-[11px] font-medium text-pp-danger hover:bg-pp-danger-bg disabled:opacity-40"
                                 >
                                   Deactivate
                                 </button>
@@ -335,7 +346,7 @@ export function AdminUsersPage() {
                                 aria-label={`Activate ${u.full_name} (${u.email})`}
                                 disabled={isSelf || isBusy}
                                 onClick={() => handleSetActiveStatus(u, true)}
-                                className="rounded-md border border-emerald-200 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 dark:border-emerald-900/60 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                                className="rounded-md border border-pp-success-border bg-pp-success-bg px-2.5 py-1 text-[11px] font-medium text-pp-success hover:opacity-90 disabled:opacity-40"
                               >
                                 Activate
                               </button>
@@ -349,8 +360,8 @@ export function AdminUsersPage() {
               </table>
             </div>
 
-            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
-              <span>
+            <div className="mt-4 flex items-center justify-between border-t border-pp-border-subtle pt-3 text-xs text-pp-text-secondary">
+              <span className="tabular-nums">
                 Showing {offset + 1}–{Math.min(offset + users.length, total)} of {total} accounts
               </span>
               <div className="flex gap-1.5">
@@ -359,7 +370,7 @@ export function AdminUsersPage() {
                   aria-label="Previous page"
                   disabled={offset === 0}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  className="rounded-md border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="rounded-md border border-pp-border bg-pp-surface p-1.5 text-pp-text hover:bg-pp-muted disabled:opacity-40"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -368,7 +379,7 @@ export function AdminUsersPage() {
                   aria-label="Next page"
                   disabled={offset + PAGE_SIZE >= total}
                   onClick={() => setOffset(offset + PAGE_SIZE)}
-                  className="rounded-md border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="rounded-md border border-pp-border bg-pp-surface p-1.5 text-pp-text hover:bg-pp-muted disabled:opacity-40"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>

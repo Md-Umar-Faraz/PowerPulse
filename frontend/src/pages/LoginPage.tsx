@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { BarChart3, Eye, EyeOff, Loader2, LogIn, Moon, Sun } from 'lucide-react'
+import { Eye, EyeOff, Loader2, LogIn } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { useTheme } from '../context/ThemeContext'
 import { NormalizedApiError } from '../api/client'
+import { PowerPulseLogo } from '../components/brand/PowerPulseLogo'
+import { ThemeToggle } from '../components/ui/ThemeToggle'
 import { ErrorBanner } from '../components/ui/Feedback'
 
 interface LocationState {
@@ -17,7 +18,6 @@ type LoginField = 'email' | 'password'
 
 export function LoginPage() {
   const { login } = useAuth()
-  const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -70,43 +70,36 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
+    <div className="relative flex min-h-screen flex-col justify-center bg-pp-bg px-4 py-12 text-pp-text">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-emerald-600 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-pp-primary focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-pp-primary-fg focus:shadow-pp-elevated"
       >
         Skip to main content
       </a>
 
-      <header className="absolute right-4 top-4">
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label="Toggle color theme"
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-        >
-          {theme === 'dark' ? (
-            <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
-          ) : (
-            <Moon className="h-4 w-4" aria-hidden="true" />
-          )}
-        </button>
+      <header className="absolute right-4 top-4 sm:right-6 sm:top-6">
+        <ThemeToggle />
       </header>
 
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-md focus:outline-none">
         <div className="mb-8 flex flex-col items-center text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
-            <BarChart3 className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          <Link to="/" aria-label="PowerPulse home" className="mb-4 rounded-xl">
+            <PowerPulseLogo
+              variant="full"
+              size={52}
+              cutoutColor="var(--pp-bg)"
+            />
+          </Link>
+          <h1 className="mt-1 text-2xl font-bold tracking-[-0.02em] text-pp-text">
             Sign in to PowerPulse
           </h1>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-xs text-pp-text-secondary">
             Access 24-hour ML electricity forecasting and forecast history
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-pp-border bg-pp-surface p-6 shadow-pp-card sm:p-7">
           {validationError && (
             <div id="login-validation-error" className="mb-4">
               <ErrorBanner title="Validation Error" message={validationError} />
@@ -120,10 +113,7 @@ export function LoginPage() {
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
-              <label
-                htmlFor="login-email"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
+              <label htmlFor="login-email" className="pp-label">
                 Email address
               </label>
               <input
@@ -144,15 +134,12 @@ export function LoginPage() {
                   }
                 }}
                 placeholder="you@example.com"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="pp-input mt-1"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
+              <label htmlFor="login-password" className="pp-label">
                 Password
               </label>
               <div className="relative mt-1">
@@ -174,14 +161,14 @@ export function LoginPage() {
                     }
                   }}
                   placeholder="Enter your password"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="pp-input pr-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide entered characters' : 'Show entered characters'}
                   aria-pressed={showPassword}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-pp-text-muted hover:text-pp-text"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -195,7 +182,7 @@ export function LoginPage() {
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-pp-primary px-4 py-2.5 text-sm font-semibold text-pp-primary-fg shadow-pp-card transition-colors hover:bg-pp-primary-hover disabled:opacity-60"
             >
               {submitting ? (
                 <>
@@ -211,18 +198,18 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-6 flex flex-col gap-2 border-t border-slate-100 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <div className="mt-6 flex flex-col gap-2 border-t border-pp-border-subtle pt-4 text-center text-xs text-pp-text-secondary">
             <p>
               Don&apos;t have an account?{' '}
               <Link
                 to="/register"
                 state={{ from: state?.from }}
-                className="font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                className="font-semibold text-pp-accent hover:underline"
               >
                 Create an account
               </Link>
             </p>
-            <Link to="/" className="text-slate-500 hover:underline dark:text-slate-400">
+            <Link to="/" className="text-pp-text-secondary hover:text-pp-text hover:underline">
               Continue to public Overview
             </Link>
           </div>

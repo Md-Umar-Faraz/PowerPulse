@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, Filter } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, Download, Filter, Gauge, RotateCcw } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
 import { NormalizedApiError } from '../api/client'
 import type { ConsumptionRecord } from '../types/api'
@@ -12,6 +12,8 @@ import {
 import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
+import { StatCard } from '../components/ui/StatCard'
+import { Button } from '../components/ui/Button'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
 
@@ -144,6 +146,13 @@ export function ConsumptionAnalyticsPage() {
     void fetchConsumption(start, end, includeInvalid, limit, nextOffset)
   }
 
+  const pageSummary = useMemo(() => {
+    const valid = records.map((r) => r.energy_kwh).filter((v): v is number => v !== null)
+    if (valid.length === 0) return { total: null, avg: null, validCount: 0 }
+    const sum = valid.reduce((a, b) => a + b, 0)
+    return { total: sum, avg: sum / valid.length, validCount: valid.length }
+  }, [records])
+
   const chartData = useMemo(
     () =>
       records.map((r) => ({
@@ -176,12 +185,9 @@ export function ConsumptionAnalyticsPage() {
         title="Filter Historical Observations"
         subtitle="Timestamps are naive dataset local hours (2006-12-16 17:00 to 2010-11-26 21:00)"
       >
-        <form onSubmit={handleApply} noValidate className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div>
-            <label
-              htmlFor="consumption-start-input"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
+        <form onSubmit={handleApply} noValidate className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="min-w-0">
+            <label htmlFor="consumption-start-input" className="pp-label">
               Start Timestamp
             </label>
             <input
@@ -194,14 +200,11 @@ export function ConsumptionAnalyticsPage() {
                 setStart(e.target.value)
                 if (validationError) setValidationError(null)
               }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="pp-input-sm mt-1"
             />
           </div>
-          <div>
-            <label
-              htmlFor="consumption-end-input"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
+          <div className="min-w-0">
+            <label htmlFor="consumption-end-input" className="pp-label">
               End Timestamp
             </label>
             <input
@@ -214,21 +217,18 @@ export function ConsumptionAnalyticsPage() {
                 setEnd(e.target.value)
                 if (validationError) setValidationError(null)
               }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="pp-input-sm mt-1"
             />
           </div>
-          <div>
-            <label
-              htmlFor="consumption-page-size"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-            >
+          <div className="min-w-0">
+            <label htmlFor="consumption-page-size" className="pp-label">
               Page Size
             </label>
             <select
               id="consumption-page-size"
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="pp-input-sm mt-1"
             >
               <option value={48}>48 hours (2 days)</option>
               <option value={168}>168 hours (7 days)</option>
@@ -237,43 +237,42 @@ export function ConsumptionAnalyticsPage() {
             </select>
           </div>
           <div className="flex items-end pb-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-pp-text-secondary">
               <input
                 type="checkbox"
                 checked={includeInvalid}
                 onChange={(e) => setIncludeInvalid(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                className="h-4 w-4 rounded border-pp-border accent-[var(--pp-primary)]"
               />
               Include invalid (&lt;90% coverage)
             </label>
           </div>
-          <div className="flex items-end gap-2">
-            <button
+          <div className="flex min-w-0 items-end gap-2 sm:col-span-2 xl:col-span-1">
+            <Button
               type="submit"
+              variant="primary"
               disabled={!initialized || loading}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              icon={<Filter className="h-3.5 w-3.5" aria-hidden="true" />}
+              className="flex-1"
             >
-              <Filter className="h-3.5 w-3.5" aria-hidden="true" />
               Apply
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
               onClick={handleReset}
               disabled={!initialized || loading}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
             >
               Reset
-            </button>
+            </Button>
           </div>
         </form>
       </Card>
 
       {validationError && (
         <div id="consumption-date-error">
-          <ErrorBanner
-            title="Invalid Date Range"
-            message={validationError}
-          />
+          <ErrorBanner title="Invalid Date Range" message={validationError} />
         </div>
       )}
 
@@ -289,6 +288,33 @@ export function ConsumptionAnalyticsPage() {
         <LoadingState message="Loading historical consumption..." />
       ) : (
         <>
+          {/* Summary KPIs for currently displayed slice */}
+          {records.length > 0 && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <StatCard
+                label="Slice Total Energy"
+                value={formatKwh(pageSummary.total, 2)}
+                helper={`${pageSummary.validCount} valid hourly points shown`}
+                icon={Activity}
+                accent="primary"
+              />
+              <StatCard
+                label="Slice Average Hourly"
+                value={formatKwh(pageSummary.avg, 3)}
+                helper="Mean consumption across visible rows"
+                icon={Gauge}
+                accent="accent"
+              />
+              <StatCard
+                label="Matching Records"
+                value={total.toLocaleString()}
+                helper={`Showing ${offset + 1}–${Math.min(offset + records.length, total)}`}
+                icon={Filter}
+                accent="subtle"
+              />
+            </div>
+          )}
+
           <Card
             title="Hourly Consumption Trend"
             subtitle={`Showing ${records.length} of ${total.toLocaleString()} matching hourly observations`}
@@ -296,9 +322,9 @@ export function ConsumptionAnalyticsPage() {
             {records.length > 0 ? (
               <EnergyChart
                 data={chartData}
-                color="#0ea5e9"
+                variant="historical"
                 seriesName="Consumption"
-                height={320}
+                height={330}
               />
             ) : (
               <EmptyState message="No consumption records match the selected date range." />
@@ -308,17 +334,17 @@ export function ConsumptionAnalyticsPage() {
           <Card
             title="Hourly Observations"
             action={
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <button
-                  type="button"
+              <div className="flex flex-wrap items-center gap-2 text-xs text-pp-text-secondary">
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={handleExportCsv}
                   disabled={loading || records.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  icon={<Download className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   Export CSV
-                </button>
-                <span>
+                </Button>
+                <span className="tabular-nums">
                   {total === 0 ? 0 : offset + 1}–{Math.min(offset + records.length, total)} of{' '}
                   {total.toLocaleString()}
                 </span>
@@ -327,7 +353,7 @@ export function ConsumptionAnalyticsPage() {
                   aria-label="Previous page"
                   disabled={offset === 0}
                   onClick={() => handlePage(Math.max(0, offset - limit))}
-                  className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="rounded-md border border-pp-border bg-pp-surface p-1 text-pp-text transition-colors hover:bg-pp-muted disabled:opacity-40"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -336,7 +362,7 @@ export function ConsumptionAnalyticsPage() {
                   aria-label="Next page"
                   disabled={offset + limit >= total}
                   onClick={() => handlePage(offset + limit)}
-                  className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="rounded-md border border-pp-border bg-pp-surface p-1 text-pp-text transition-colors hover:bg-pp-muted disabled:opacity-40"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -345,39 +371,39 @@ export function ConsumptionAnalyticsPage() {
           >
             {records.length > 0 ? (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <table className="pp-table">
+                  <thead>
                     <tr>
-                      <th scope="col" className="pb-2.5 font-medium">Timestamp</th>
-                      <th scope="col" className="pb-2.5 font-medium">Energy</th>
-                      <th scope="col" className="pb-2.5 font-medium">Minutes</th>
-                      <th scope="col" className="pb-2.5 font-medium">Coverage</th>
-                      <th scope="col" className="pb-2.5 font-medium">Status</th>
-                      <th scope="col" className="pb-2.5 font-medium">Split</th>
+                      <th scope="col" className="!pl-0">Timestamp</th>
+                      <th scope="col">Energy</th>
+                      <th scope="col">Minutes</th>
+                      <th scope="col">Coverage</th>
+                      <th scope="col">Status</th>
+                      <th scope="col" className="!pr-0">Split</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  <tbody>
                     {records.map((r) => (
                       <tr key={r.timestamp}>
-                        <td className="py-2 font-mono text-slate-800 dark:text-slate-200">
+                        <td className="!pl-0 font-mono text-pp-text tabular-nums">
                           {formatNaiveTimestamp(r.timestamp)}
                         </td>
-                        <td className="py-2 font-mono font-medium text-slate-900 dark:text-white">
+                        <td className="font-mono font-semibold text-pp-text tabular-nums">
                           {formatKwh(r.energy_kwh, 4)}
                         </td>
-                        <td className="py-2 text-slate-600 dark:text-slate-400">
+                        <td className="text-pp-text-secondary tabular-nums">
                           {r.valid_minutes} / {r.expected_minutes}
                         </td>
-                        <td className="py-2 text-slate-600 dark:text-slate-400">
+                        <td className="text-pp-text-secondary tabular-nums">
                           {r.coverage_pct.toFixed(1)}%
                         </td>
-                        <td className="py-2">
-                          <Badge variant={r.is_valid ? 'emerald' : 'rose'}>
+                        <td>
+                          <Badge variant={r.is_valid ? 'positive' : 'danger'}>
                             {r.is_valid ? 'Valid' : 'Invalid'}
                           </Badge>
                         </td>
-                        <td className="py-2">
-                          <Badge variant="slate">{r.data_split}</Badge>
+                        <td className="!pr-0">
+                          <Badge variant="neutral">{r.data_split}</Badge>
                         </td>
                       </tr>
                     ))}

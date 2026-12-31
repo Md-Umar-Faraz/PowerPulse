@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity,
-  BarChart3,
   Cpu,
   History,
   LayoutDashboard,
@@ -10,20 +9,20 @@ import {
   LogIn,
   LogOut,
   Menu,
-  Moon,
   Shield,
-  Sun,
   User as UserIcon,
   X,
   Zap,
 } from 'lucide-react'
-import { useTheme } from '../context/ThemeContext'
 import { useAuth } from '../context/AuthContext'
+import { PowerPulseLogo } from '../components/brand/PowerPulseLogo'
 import { Badge } from '../components/ui/Badge'
+import { ThemeToggle } from '../components/ui/ThemeToggle'
 
 interface NavItem {
   to: string
   label: string
+  section: 'analytics' | 'forecasting' | 'admin'
   icon: typeof LayoutDashboard
   title: string
   documentTitle: string
@@ -32,32 +31,43 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview', documentTitle: 'Overview' },
+  {
+    to: '/',
+    label: 'Overview',
+    section: 'analytics',
+    icon: LayoutDashboard,
+    title: 'Overview',
+    documentTitle: 'Overview',
+  },
   {
     to: '/consumption',
     label: 'Consumption Analytics',
+    section: 'analytics',
     icon: Activity,
     title: 'Consumption Analytics',
     documentTitle: 'Consumption Analytics',
   },
   {
+    to: '/models',
+    label: 'Model Performance',
+    section: 'analytics',
+    icon: Cpu,
+    title: 'Model Performance & Evaluation',
+    documentTitle: 'Model Performance',
+  },
+  {
     to: '/forecast',
     label: 'Energy Forecast',
+    section: 'forecasting',
     icon: Zap,
     title: '24-Hour Energy Forecast',
     documentTitle: 'Energy Forecast',
     protected: true,
   },
   {
-    to: '/models',
-    label: 'Model Performance',
-    icon: Cpu,
-    title: 'Model Performance & Evaluation',
-    documentTitle: 'Model Performance',
-  },
-  {
     to: '/history',
     label: 'Forecast History',
+    section: 'forecasting',
     icon: History,
     title: 'Forecast History',
     documentTitle: 'Forecast History',
@@ -66,6 +76,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: '/admin/users',
     label: 'User Management',
+    section: 'admin',
     icon: Shield,
     title: 'User Management',
     documentTitle: 'Admin Users',
@@ -74,13 +85,18 @@ const NAV_ITEMS: NavItem[] = [
   },
 ]
 
+const NAV_SECTIONS: Array<{ key: NavItem['section']; label: string }> = [
+  { key: 'analytics', label: 'Analytics' },
+  { key: 'forecasting', label: 'Forecasting' },
+  { key: 'admin', label: 'Administration' },
+]
+
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 export function DashboardLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
-  const { theme, toggleTheme } = useTheme()
   const { user, isAuthenticated, isAdmin, logout } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
@@ -203,143 +219,202 @@ export function DashboardLayout() {
   }
 
   const renderSidebarContent = (inMobileDrawer: boolean) => (
-    <div className="flex h-full flex-col justify-between bg-white px-4 py-6 dark:bg-slate-900">
+    <div className="flex h-full flex-col justify-between bg-pp-sidebar px-3.5 py-5">
       <div>
-        <div className="mb-8 flex items-center gap-3 px-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-sm">
-            <BarChart3 className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <div>
-            <span className="text-base font-semibold tracking-tight text-slate-900 dark:text-white">
-              PowerPulse
-            </span>
-            <p className="text-xs text-slate-500 dark:text-slate-400">ML Energy Platform</p>
-          </div>
+        <div className="mb-7 flex items-center justify-between px-2 pr-8 lg:pr-2">
+          <Link
+            to="/"
+            onClick={() => {
+              if (inMobileDrawer) closeDrawer('main')
+            }}
+            className="rounded-lg focus-visible:outline-offset-4"
+            aria-label="PowerPulse home"
+          >
+            <PowerPulseLogo variant="compact" size={34} showTagline={false} />
+          </Link>
         </div>
 
-        <nav aria-label={inMobileDrawer ? 'Mobile navigation links' : 'Sidebar navigation'} className="space-y-1">
-          {visibleNavItems.map(({ to, label, icon: Icon, protected: isProtected }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              onClick={() => {
-                if (inMobileDrawer) closeDrawer('main')
-              }}
-              className={({ isActive }) =>
-                `flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                }`
-              }
-            >
-              <span className="flex items-center gap-3">
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
-              </span>
-              {isProtected && !isAuthenticated && (
-                <Lock className="h-3.5 w-3.5 text-slate-400" aria-label="Sign in required" />
-              )}
-            </NavLink>
-          ))}
+        <nav
+          aria-label={inMobileDrawer ? 'Mobile navigation links' : 'Sidebar navigation'}
+          className="space-y-5"
+        >
+          {NAV_SECTIONS.map((section) => {
+            const items = visibleNavItems.filter((item) => item.section === section.key)
+            if (items.length === 0) return null
+            return (
+              <div key={section.key}>
+                <p className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-pp-text-muted">
+                  {section.label}
+                </p>
+                <div className="space-y-0.5">
+                  {items.map(({ to, label, icon: Icon, protected: isProtected }) => (
+                    <NavLink
+                      key={to}
+                      to={to}
+                      end={to === '/'}
+                      onClick={() => {
+                        if (inMobileDrawer) closeDrawer('main')
+                      }}
+                      className={({ isActive }) =>
+                        `group relative flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                          isActive
+                            ? 'bg-pp-accent-soft text-pp-accent-soft-fg font-semibold'
+                            : 'text-pp-text-secondary hover:bg-pp-muted hover:text-pp-text'
+                        }`
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-pp-primary"
+                            />
+                          )}
+                          <span className="flex items-center gap-2.5 pl-0.5">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 transition-colors ${
+                                isActive
+                                  ? 'text-pp-accent-soft-fg'
+                                  : 'text-pp-text-muted group-hover:text-pp-text'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{label}</span>
+                          </span>
+                          {isProtected && !isAuthenticated && (
+                            <Lock
+                              className="h-3.5 w-3.5 shrink-0 text-pp-text-muted"
+                              aria-label="Sign in required"
+                            />
+                          )}
+                        </>
+                      )}
+                    </NavLink>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
         </nav>
       </div>
 
-      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-        <p className="font-medium text-slate-800 dark:text-slate-200">UCI Household Dataset</p>
-        <p className="mt-0.5">2006-12-16 to 2010-11-26</p>
-        <p className="mt-0.5 text-[11px] text-slate-500">Historical 24-Horizon Direct ML</p>
+      <div className="space-y-3">
+        <div className="rounded-xl border border-pp-border bg-pp-subtle px-3.5 py-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-pp-text">UCI Household Data</span>
+            <span className="rounded bg-pp-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-pp-text-secondary border border-pp-border-subtle">
+              Archive
+            </span>
+          </div>
+          <p className="mt-1 font-mono text-[11px] text-pp-text-secondary tabular-nums">
+            2006-12-16 — 2010-11-26
+          </p>
+          <p className="mt-0.5 text-[11px] text-pp-text-muted">
+            24-Horizon Direct ML Forecasting
+          </p>
+        </div>
+
+        {isAuthenticated && user && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-pp-border bg-pp-surface px-3 py-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-pp-accent-soft text-pp-accent-soft-fg">
+              <UserIcon className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-pp-text">{user.full_name}</p>
+              <p className="truncate font-mono text-[10px] text-pp-text-secondary">{user.email}</p>
+            </div>
+            <Badge variant={user.role === 'admin' ? 'warning' : 'navy'}>{user.role}</Badge>
+          </div>
+        )}
       </div>
     </div>
   )
 
   return (
-    <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
+    <div className="flex min-h-screen bg-pp-bg text-pp-text">
       <div ref={backgroundRef} className="flex min-w-0 flex-1">
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-emerald-600 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-pp-primary focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-pp-primary-fg focus:shadow-pp-elevated"
         >
           Skip to main content
         </a>
 
         {/* Desktop Sidebar */}
-        <aside className="hidden w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 lg:block">
+        <aside className="hidden w-[252px] shrink-0 border-r border-pp-border lg:block">
           <div className="sticky top-0 h-screen">{renderSidebarContent(false)}</div>
         </aside>
 
         {/* Main Content Area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 sm:px-6">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <button
-                ref={menuButtonRef}
-                type="button"
-                aria-label="Open navigation"
-                aria-expanded={mobileOpen}
-                aria-controls="mobile-nav-dialog"
-                onClick={() => setMobileOpen(true)}
-                className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden"
-              >
-                <Menu className="h-5 w-5" aria-hidden="true" />
-              </button>
-              <h1 className="truncate text-lg font-semibold text-slate-900 dark:text-white">
+          <header
+            className="sticky top-0 z-30 border-b border-pp-border px-4 backdrop-blur-md sm:px-6"
+            style={{ backgroundColor: 'var(--pp-header-bg)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 py-2.5 sm:h-16 sm:flex-nowrap sm:gap-3 sm:py-0">
+              <div className="order-1 flex shrink-0 items-center gap-2.5 lg:hidden">
+                <button
+                  ref={menuButtonRef}
+                  type="button"
+                  aria-label="Open navigation"
+                  aria-expanded={mobileOpen}
+                  aria-controls="mobile-nav-dialog"
+                  onClick={() => setMobileOpen(true)}
+                  className="shrink-0 rounded-lg border border-pp-border bg-pp-surface p-2 text-pp-text-secondary hover:bg-pp-muted hover:text-pp-text lg:hidden"
+                >
+                  <Menu className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <PowerPulseLogo variant="icon" size={26} />
+              </div>
+
+              <h1 className="order-3 w-full pb-0.5 text-[15px] font-bold leading-snug tracking-[-0.02em] text-pp-text sm:order-2 sm:w-auto sm:min-w-0 sm:flex-1 sm:truncate sm:pb-0 sm:text-[17px]">
                 {activeItem.title}
               </h1>
-            </div>
 
-            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-              {isAuthenticated && user ? (
-                <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-                  <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800 sm:flex">
-                    <UserIcon className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-                    <span className="max-w-[140px] truncate font-medium text-slate-800 dark:text-slate-200">
-                      {user.full_name}
-                    </span>
-                    <Badge variant={user.role === 'admin' ? 'amber' : 'emerald'}>{user.role}</Badge>
+              <div className="order-2 flex shrink-0 items-center gap-2 sm:order-3 sm:gap-2.5">
+                {isAuthenticated && user ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="hidden items-center gap-2 rounded-lg border border-pp-border bg-pp-muted px-2.5 py-1 text-xs md:flex">
+                      <UserIcon className="h-3.5 w-3.5 text-pp-text-muted" aria-hidden="true" />
+                      <span className="max-w-[140px] truncate font-medium text-pp-text">
+                        {user.full_name}
+                      </span>
+                      <Badge variant={user.role === 'admin' ? 'warning' : 'navy'}>
+                        {user.role}
+                      </Badge>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      disabled={loggingOut}
+                      aria-label="Sign out"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-pp-border bg-pp-surface px-3 py-1.5 text-xs font-medium text-pp-text shadow-pp-card transition-colors hover:bg-pp-muted disabled:opacity-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Sign Out</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    disabled={loggingOut}
-                    aria-label="Sign out"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                  >
-                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">Sign Out</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <Link
-                    to="/login"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
-                  >
-                    <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                    Sign In
-                  </Link>
-                  <Link
-                    to="/register"
-                    className="hidden rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:inline-flex"
-                  >
-                    Register
-                  </Link>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label="Toggle color theme"
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
                 ) : (
-                  <Moon className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                  <div className="flex items-center gap-2">
+                    <Link
+                      to="/login"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-pp-primary px-3 py-1.5 text-xs font-semibold text-pp-primary-fg shadow-pp-card transition-colors hover:bg-pp-primary-hover"
+                    >
+                      <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                      Sign In
+                    </Link>
+                    <Link
+                      to="/register"
+                      className="hidden rounded-lg border border-pp-border bg-pp-surface px-3 py-1.5 text-xs font-medium text-pp-text transition-colors hover:bg-pp-muted sm:inline-flex"
+                    >
+                      Register
+                    </Link>
+                  </div>
                 )}
-              </button>
+
+                <ThemeToggle />
+              </div>
             </div>
           </header>
 
@@ -349,10 +424,12 @@ export function DashboardLayout() {
             tabIndex={-1}
             className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none sm:px-6"
           >
-            {/* Compact Historical Context Strip (inside main landmark for screen readers) */}
-            <div className="-mx-4 -mt-6 mb-6 border-b border-slate-200/80 bg-slate-100/70 px-4 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400 sm:-mx-6 sm:px-6 lg:hidden">
-              Historical UCI Dataset: <span className="font-mono font-medium">2006-12-16</span> to{' '}
-              <span className="font-mono font-medium">2010-11-26</span> (archived observations)
+            {/* Compact Historical Context Strip (mobile/tablet only) */}
+            <div className="-mx-4 -mt-6 mb-6 border-b border-pp-border bg-pp-subtle px-4 py-1.5 text-[11px] text-pp-text-secondary sm:-mx-6 sm:px-6 lg:hidden">
+              Historical UCI Dataset:{' '}
+              <span className="font-mono font-medium text-pp-text tabular-nums">2006-12-16</span> to{' '}
+              <span className="font-mono font-medium text-pp-text tabular-nums">2010-11-26</span>{' '}
+              (archived observations)
             </div>
             <Outlet context={{ isLoggingOut: loggingOut }} />
           </main>
@@ -364,7 +441,7 @@ export function DashboardLayout() {
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
             aria-hidden="true"
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm"
+            className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
             onClick={() => closeDrawer('menu')}
           />
           <div
@@ -373,16 +450,16 @@ export function DashboardLayout() {
             role="dialog"
             aria-modal="true"
             aria-label="Primary navigation"
-            className="relative z-10 w-64 border-r border-slate-200 dark:border-slate-800"
+            className="relative z-10 w-[264px] border-r border-pp-border bg-pp-sidebar shadow-pp-elevated"
           >
             <button
               ref={closeButtonRef}
               type="button"
               aria-label="Close navigation"
               onClick={() => closeDrawer('menu')}
-              className="absolute right-3 top-5 rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="absolute right-3 top-4 rounded-lg border border-pp-border bg-pp-surface p-1.5 text-pp-text-secondary hover:bg-pp-muted hover:text-pp-text"
             >
-              <X className="h-5 w-5" aria-hidden="true" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
             {renderSidebarContent(true)}
           </div>

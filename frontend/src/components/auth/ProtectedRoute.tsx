@@ -30,12 +30,14 @@ export function ProtectedRoute({
   if (requireAdmin && !isAdmin) {
     return (
       <Card>
-        <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-          <ShieldAlert className="h-8 w-8 text-rose-500" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+        <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-pp-danger-border bg-pp-danger-bg text-pp-danger">
+            <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <h2 className="text-base font-bold text-pp-text">
             Administrator Access Required
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="max-w-sm text-xs text-pp-text-secondary">
             Your account does not have permission to view this page.
           </p>
         </div>

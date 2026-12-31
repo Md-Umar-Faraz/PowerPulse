@@ -6,27 +6,39 @@ interface CardProps {
   action?: React.ReactNode
   children: React.ReactNode
   className?: string
+  bodyClassName?: string
 }
 
-export function Card({ title, subtitle, action, children, className = '' }: CardProps) {
+export function Card({
+  title,
+  subtitle,
+  action,
+  children,
+  className = '',
+  bodyClassName = 'p-5',
+}: CardProps) {
   return (
     <section
-      className={`rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 ${className}`}
+      className={`rounded-xl border border-pp-border bg-pp-surface shadow-pp-card ${className}`}
     >
       {(title || action) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
-          <div>
+        <div className="flex flex-col gap-3 border-b border-pp-border-subtle px-5 py-4 sm:flex-row sm:flex-nowrap sm:items-start sm:justify-between">
+          <div className="min-w-0 sm:flex-1">
             {title && (
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{title}</h2>
+              <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-pp-text">
+                {title}
+              </h2>
             )}
             {subtitle && (
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-pp-text-secondary">
+                {subtitle}
+              </p>
             )}
           </div>
-          {action && <div>{action}</div>}
+          {action && <div className="shrink-0">{action}</div>}
         </div>
       )}
-      <div className="p-5">{children}</div>
+      <div className={bodyClassName}>{children}</div>
     </section>
   )
 }

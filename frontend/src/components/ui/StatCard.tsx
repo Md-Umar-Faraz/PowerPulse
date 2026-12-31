@@ -5,14 +5,19 @@ interface StatCardProps {
   value: string
   helper?: string
   icon: LucideIcon
-  accent?: 'emerald' | 'sky' | 'amber' | 'slate'
+  accent?: 'primary' | 'accent' | 'subtle' | 'warning' | 'emerald' | 'sky' | 'amber' | 'slate'
 }
 
-const ACCENT_CLASSES = {
-  emerald: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
-  sky: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
-  amber: 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
-  slate: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+const ICON_SURFACE_CLASSES: Record<NonNullable<StatCardProps['accent']>, string> = {
+  primary: 'bg-pp-primary text-pp-primary-fg',
+  accent: 'bg-pp-accent-soft text-pp-accent-soft-fg',
+  subtle: 'bg-pp-muted text-pp-text-secondary border border-pp-border-subtle',
+  warning: 'bg-pp-warning-bg text-pp-warning border border-pp-warning-border',
+  // Backward-compatible semantic aliases
+  emerald: 'bg-pp-accent-soft text-pp-accent-soft-fg',
+  sky: 'bg-pp-muted text-pp-accent border border-pp-border-subtle',
+  amber: 'bg-pp-warning-bg text-pp-warning border border-pp-warning-border',
+  slate: 'bg-pp-muted text-pp-text-secondary border border-pp-border-subtle',
 }
 
 export function StatCard({
@@ -20,24 +25,28 @@ export function StatCard({
   value,
   helper,
   icon: Icon,
-  accent = 'emerald',
+  accent = 'accent',
 }: StatCardProps) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="group rounded-xl border border-pp-border bg-pp-surface p-5 shadow-pp-card transition-colors hover:border-pp-accent/60">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-pp-text-secondary">
             {label}
           </p>
-          <p className="mt-2 text-lg font-semibold tracking-tight text-slate-900 dark:text-white sm:text-xl">
+          <p className="mt-2.5 truncate text-lg font-bold tracking-[-0.02em] text-pp-text tabular-nums sm:text-xl">
             {value}
           </p>
           {helper && (
-            <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{helper}</p>
+            <p className="mt-1.5 break-words text-xs leading-snug text-pp-text-secondary">
+              {helper}
+            </p>
           )}
         </div>
-        <div className={`rounded-lg p-2.5 ${ACCENT_CLASSES[accent]}`}>
-          <Icon className="h-5 w-5" aria-hidden="true" />
+        <div
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${ICON_SURFACE_CLASSES[accent]}`}
+        >
+          <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
         </div>
       </div>
     </div>

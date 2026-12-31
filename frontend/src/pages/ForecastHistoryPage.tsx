@@ -8,6 +8,7 @@ import { formatNaiveTimestamp, formatUtcTimestamp } from '../utils/format'
 import { exportToCsv } from '../utils/exportToCsv'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback'
 import { EnergyChart } from '../components/charts/EnergyChart'
 import { ForecastPointsTable } from '../components/forecast/ForecastPointsTable'
@@ -200,7 +201,7 @@ export function ForecastHistoryPage() {
                 setOffset(0)
                 setModelFilter(e.target.value)
               }}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="pp-select"
             >
               <option value="">All Models</option>
               <option value="GradientBoosting">GradientBoosting</option>
@@ -209,11 +210,13 @@ export function ForecastHistoryPage() {
           }
         >
           {listError && (
-            <ErrorBanner
-              message={listError.message}
-              code={listError.code}
-              onRetry={() => loadRuns(modelFilter, offset)}
-            />
+            <div className="mb-3">
+              <ErrorBanner
+                message={listError.message}
+                code={listError.code}
+                onRetry={() => loadRuns(modelFilter, offset)}
+              />
+            </div>
           )}
 
           {loadingList ? (
@@ -231,28 +234,30 @@ export function ForecastHistoryPage() {
                     onClick={() => handleSelectRun(run.run_id)}
                     className={`w-full rounded-lg border p-3 text-left transition-colors ${
                       isSelected
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:border-emerald-500/70 dark:bg-emerald-950/30'
-                        : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60'
+                        ? 'border-pp-primary bg-pp-accent-soft'
+                        : 'border-pp-border bg-pp-surface hover:bg-pp-muted'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                      <span className="font-mono text-xs font-semibold text-pp-text tabular-nums">
                         {formatNaiveTimestamp(run.forecast_origin)}
                       </span>
-                      <Badge variant={run.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
+                      <Badge variant={run.model_name === 'GradientBoosting' ? 'navy' : 'steel'}>
                         {run.model_name}
                       </Badge>
                     </div>
-                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>{run.source} · {run.horizon_count}h</span>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-pp-text-secondary tabular-nums">
+                      <span>
+                        {run.source} · {run.horizon_count}h
+                      </span>
                       <span>{formatUtcTimestamp(run.created_at)}</span>
                     </div>
                   </button>
                 )
               })}
 
-              <div className="flex items-center justify-between pt-3 text-xs text-slate-600 dark:text-slate-400">
-                <span>
+              <div className="flex items-center justify-between border-t border-pp-border-subtle pt-3 text-xs text-pp-text-secondary">
+                <span className="tabular-nums">
                   {offset + 1}–{Math.min(offset + runs.length, total)} of {total}
                 </span>
                 <div className="flex gap-1.5">
@@ -265,7 +270,7 @@ export function ForecastHistoryPage() {
                       hasDeepLinkRef.current = false
                       setOffset(Math.max(0, offset - limit))
                     }}
-                    className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-md border border-pp-border bg-pp-surface p-1 text-pp-text hover:bg-pp-muted disabled:opacity-40"
                   >
                     <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -278,7 +283,7 @@ export function ForecastHistoryPage() {
                       hasDeepLinkRef.current = false
                       setOffset(offset + limit)
                     }}
-                    className="rounded-md border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-md border border-pp-border bg-pp-surface p-1 text-pp-text hover:bg-pp-muted disabled:opacity-40"
                   >
                     <ChevronRight className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -303,36 +308,36 @@ export function ForecastHistoryPage() {
         ) : selectedRun ? (
           <>
             <Card
-              title={`Forecast Run Details`}
+              title="Forecast Run Details"
               subtitle={`Run ID: ${selectedRun.run_id}`}
               action={
-                <Badge variant={selectedRun.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
+                <Badge variant={selectedRun.model_name === 'GradientBoosting' ? 'navy' : 'steel'}>
                   {selectedRun.model_name}
                 </Badge>
               }
             >
-              <div className="mb-4 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-4 dark:bg-slate-950">
+              <div className="mb-4 grid grid-cols-2 gap-3 rounded-lg border border-pp-border-subtle bg-pp-muted p-3 text-xs sm:grid-cols-4">
                 <div>
-                  <span className="text-slate-500 dark:text-slate-400">Origin</span>
-                  <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-white">
+                  <span className="text-pp-text-secondary">Origin</span>
+                  <p className="mt-0.5 font-mono font-semibold text-pp-text tabular-nums">
                     {formatNaiveTimestamp(selectedRun.forecast_origin)}
                   </p>
                 </div>
                 <div>
-                  <span className="text-slate-500 dark:text-slate-400">Horizons</span>
-                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                  <span className="text-pp-text-secondary">Horizons</span>
+                  <p className="mt-0.5 font-semibold text-pp-text tabular-nums">
                     {selectedRun.horizon_count}
                   </p>
                 </div>
                 <div>
-                  <span className="text-slate-500 dark:text-slate-400">Inference</span>
-                  <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-white">
+                  <span className="text-pp-text-secondary">Inference</span>
+                  <p className="mt-0.5 font-mono font-semibold text-pp-text tabular-nums">
                     {selectedRun.inference_time_ms.toFixed(1)} ms
                   </p>
                 </div>
                 <div>
-                  <span className="text-slate-500 dark:text-slate-400">Created</span>
-                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                  <span className="text-pp-text-secondary">Created</span>
+                  <p className="mt-0.5 font-semibold text-pp-text tabular-nums">
                     {formatUtcTimestamp(selectedRun.created_at)}
                   </p>
                 </div>
@@ -340,24 +345,26 @@ export function ForecastHistoryPage() {
 
               <EnergyChart
                 data={detailChartData}
-                color="#10b981"
+                variant="forecast"
+                modelName={selectedRun.model_name}
                 seriesName="Predicted"
-                height={270}
+                showForecastBoundary
+                height={285}
               />
             </Card>
 
             <Card
               title="24 Hourly Predictions"
               action={
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={handleExportCsv}
                   disabled={loadingDetail || !selectedRun || selectedRun.points.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  icon={<Download className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   Export CSV
-                </button>
+                </Button>
               }
             >
               <ForecastPointsTable points={selectedRun.points} valueHeader="Predicted (kWh)" compact />

@@ -11,6 +11,7 @@ import {
 } from 'recharts'
 import { useTheme } from '../../context/ThemeContext'
 import type { ModelEvaluationItem } from '../../types/api'
+import { getChartPalette } from './chartPalette'
 
 interface HorizonComparisonPoint {
   horizon: string
@@ -30,9 +31,8 @@ export function ModelComparisonChart({
   height?: number
 }) {
   const { theme } = useTheme()
+  const palette = getChartPalette(theme)
   const isDark = theme === 'dark'
-  const gridColor = isDark ? '#1e293b' : '#e2e8f0'
-  const textColor = isDark ? '#94a3b8' : '#64748b'
 
   const data = useMemo(() => {
     const byHorizon = new Map<number, HorizonComparisonPoint>()
@@ -63,6 +63,7 @@ export function ModelComparisonChart({
     val_mae: 'Validation MAE',
     peak_mae: 'Peak Hours Test MAE',
   }
+
   const summaryDescription = useMemo(() => {
     const label = metricLabels[metric]
     const includeBaseline = metric === 'test_mae' || metric === 'test_rmse'
@@ -76,55 +77,98 @@ export function ModelComparisonChart({
       <p className="sr-only">{summaryDescription}</p>
       <div role="img" aria-label={summaryDescription} style={{ width: '100%', height }}>
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+          <LineChart data={data} margin={{ top: 14, right: 20, left: 2, bottom: 6 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} vertical={false} />
             <XAxis
               dataKey="horizon"
-              tick={{ fill: textColor, fontSize: 11 }}
+              tick={{ fill: palette.axis, fontSize: 11 }}
               tickLine={false}
-              axisLine={{ stroke: gridColor }}
+              axisLine={{ stroke: palette.grid }}
             />
             <YAxis
-              tick={{ fill: textColor, fontSize: 11 }}
+              tick={{ fill: palette.axis, fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              width={48}
+              width={52}
+              tickFormatter={(v: number) => v.toFixed(2)}
             />
             <Tooltip
-              contentStyle={{
-                backgroundColor: isDark ? '#1e293b' : '#ffffff',
-                borderColor: isDark ? '#334155' : '#e2e8f0',
-                borderRadius: '0.5rem',
-                fontSize: '12px',
+              cursor={{ stroke: palette.cursor, strokeDasharray: '4 3', strokeWidth: 1.25 }}
+              content={({ active, payload, label }) => {
+                if (!active || !payload?.length) return null
+                return (
+                  <div
+                    className="rounded-lg border px-3 py-2.5 text-xs shadow-pp-elevated"
+                    style={{
+                      backgroundColor: palette.tooltipBg,
+                      borderColor: palette.tooltipBorder,
+                      color: palette.tooltipText,
+                    }}
+                  >
+                    <p className="mb-1.5 font-semibold">
+                      Horizon {label} · {metricLabels[metric]}
+                    </p>
+                    <div className="space-y-1">
+                      {payload.map((entry) => (
+                        <div
+                          key={String(entry.dataKey)}
+                          className="flex items-center justify-between gap-4 font-mono tabular-nums"
+                        >
+                          <span className="flex items-center gap-1.5 font-sans text-[11px]">
+                            <span
+                              className="inline-block h-2.5 w-2.5 rounded-full"
+                              style={{ backgroundColor: String(entry.color) }}
+                              aria-hidden="true"
+                            />
+                            <span style={{ color: palette.tooltipMuted }}>
+                              {String(entry.name)}
+                            </span>
+                          </span>
+                          <span className="font-semibold" style={{ color: isDark ? palette.tooltipText : String(entry.color) }}>
+                            {typeof entry.value === 'number'
+                              ? `${entry.value.toFixed(4)} kWh`
+                              : '—'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
               }}
             />
-            <Legend wrapperStyle={{ fontSize: '12px' }} />
+            <Legend
+              wrapperStyle={{ fontSize: '12px', paddingTop: '10px', color: palette.axis }}
+              iconType="circle"
+            />
             <Line
               type="monotone"
               dataKey="gb_metric"
               name="GradientBoosting (Solid)"
-              stroke="#10b981"
+              stroke={palette.gradientBoosting}
               strokeWidth={2.5}
-              dot={{ r: 2.5 }}
+              dot={{ r: 3, fill: palette.gradientBoosting, stroke: palette.dotStroke, strokeWidth: 1.25 }}
+              activeDot={{ r: 5.5, stroke: palette.dotStroke, strokeWidth: 2 }}
             />
             <Line
               type="monotone"
               dataKey="rf_metric"
               name="RandomForest (Dashed)"
-              stroke="#0ea5e9"
-              strokeWidth={2}
+              stroke={palette.randomForest}
+              strokeWidth={2.25}
               strokeDasharray="6 3"
-              dot={{ r: 3 }}
+              dot={{ r: 3, fill: palette.randomForest, stroke: palette.dotStroke, strokeWidth: 1.25 }}
+              activeDot={{ r: 5.5, stroke: palette.dotStroke, strokeWidth: 2 }}
             />
             {(metric === 'test_mae' || metric === 'test_rmse') && (
               <Line
                 type="monotone"
                 dataKey="baseline_metric"
                 name="SeasonalNaive Baseline (Dotted)"
-                stroke="#94a3b8"
-                strokeDasharray="2 3"
-                strokeWidth={1.75}
+                stroke={palette.baseline}
+                strokeDasharray="3 3"
+                strokeWidth={2}
                 dot={false}
+                activeDot={{ r: 4.5, stroke: palette.dotStroke, strokeWidth: 1.5 }}
               />
             )}
           </LineChart>

@@ -166,14 +166,36 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-        <Info className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-        <span>
-          <strong className="font-semibold text-slate-900 dark:text-white">
-            Historical UCI household dataset
-          </strong>{' '}
-          — December 2006 to November 2010 (2006-12-16 17:00 to 2010-11-26 21:00). Values reflect archived household measurements, not live electricity monitoring.
-        </span>
+      {/* Intro & Historical Dataset Context */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold tracking-[-0.02em] text-pp-text sm:text-2xl">
+            Energy Intelligence Overview
+          </h2>
+          <p className="mt-1 text-xs text-pp-text-secondary sm:text-sm">
+            Monitor historical household consumption trends, direct 24-horizon ML forecasts, and model readiness.
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            to="/forecast"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-pp-primary px-3.5 py-2 text-xs font-semibold text-pp-primary-fg shadow-pp-card transition-colors hover:bg-pp-primary-hover"
+          >
+            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+            {isAuthenticated ? 'Generate Forecast' : 'Sign In to Forecast'}
+          </Link>
+        </div>
+      </div>
+
+      {/* Historical Context Banner */}
+      <div className="flex items-start gap-3 rounded-xl border border-pp-border bg-pp-subtle px-4 py-3 text-xs text-pp-text-secondary">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-pp-accent" aria-hidden="true" />
+        <p className="leading-relaxed">
+          <strong className="font-semibold text-pp-text">Historical UCI household dataset</strong> —
+          December 2006 to November 2010 (
+          <span className="font-mono tabular-nums">2006-12-16 17:00 to 2010-11-26 21:00</span>).
+          Values reflect archived household measurements, not live electricity monitoring.
+        </p>
       </div>
 
       {/* KPI Row */}
@@ -182,26 +204,24 @@ export function OverviewPage() {
           label="Latest Historical Observation"
           value={formatKwh(latestObs?.energy_kwh)}
           helper={
-            latestObs
-              ? `Dataset end: ${formatNaiveTimestamp(latestObs.timestamp)}`
-              : undefined
+            latestObs ? `Dataset end: ${formatNaiveTimestamp(latestObs.timestamp)}` : undefined
           }
           icon={Zap}
-          accent="emerald"
+          accent="primary"
         />
         <StatCard
           label="168h Window Total"
           value={formatKwh(windowStats.total, 1)}
           helper={`Sum across ${windowStats.count} valid hours`}
           icon={Activity}
-          accent="sky"
+          accent="accent"
         />
         <StatCard
           label="Average Hourly (168h)"
           value={formatKwh(windowStats.avg)}
           helper={`Mean over ${windowStats.count} valid observations`}
           icon={Gauge}
-          accent="amber"
+          accent="subtle"
         />
         <StatCard
           label="Selected ML Model"
@@ -216,7 +236,7 @@ export function OverviewPage() {
               : 'Sign in for forecasting'
           }
           icon={Cpu}
-          accent="slate"
+          accent="warning"
         />
       </div>
 
@@ -234,7 +254,7 @@ export function OverviewPage() {
           action={
             <Link
               to="/consumption"
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-pp-accent hover:text-pp-accent-hover"
             >
               Explore history <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
@@ -243,9 +263,9 @@ export function OverviewPage() {
           {windowRecords.length > 0 ? (
             <EnergyChart
               data={historyChartData}
-              color="#0ea5e9"
+              variant="historical"
               seriesName="Historical"
-              height={280}
+              height={290}
             />
           ) : (
             <EmptyState message="No historical observations available." />
@@ -257,42 +277,41 @@ export function OverviewPage() {
           subtitle={
             isAuthenticated
               ? latestForecast
-                ? `Origin ${formatNaiveTimestamp(latestForecast.forecast_origin)} · ${
-                    latestForecast.model_name
-                  }`
+                ? `Origin ${formatNaiveTimestamp(latestForecast.forecast_origin)} · ${latestForecast.model_name}`
                 : 'Generate a forecast to view predictions'
               : 'Sign in required to run and inspect forecasts'
           }
           action={
             <Link
               to="/forecast"
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-pp-accent hover:text-pp-accent-hover"
             >
-              {isAuthenticated ? 'Run forecast' : 'Sign in to forecast'} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              {isAuthenticated ? 'Run forecast' : 'Sign in to forecast'}{' '}
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           }
         >
           {!isAuthenticated ? (
-            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-              <div className="rounded-full bg-slate-100 p-3 dark:bg-slate-800">
-                <Lock className="h-5 w-5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <div className="flex flex-col items-center justify-center gap-3 py-11 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-pp-border bg-pp-subtle text-pp-accent-soft-fg">
+                <Lock className="h-5 w-5" aria-hidden="true" />
               </div>
-              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+              <p className="text-sm font-semibold text-pp-text">
                 Authentication required for 24h ML forecasting
               </p>
-              <p className="max-w-xs text-xs text-slate-500 dark:text-slate-400">
+              <p className="max-w-xs text-xs leading-relaxed text-pp-text-secondary">
                 Sign in or create a free account to generate 24-hour predictions and view your forecast history.
               </p>
               <div className="mt-1 flex gap-2">
                 <Link
                   to="/login"
-                  className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="rounded-lg bg-pp-primary px-3.5 py-1.5 text-xs font-semibold text-pp-primary-fg hover:bg-pp-primary-hover"
                 >
                   Sign In
                 </Link>
                 <Link
                   to="/register"
-                  className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                  className="rounded-lg border border-pp-border bg-pp-surface px-3.5 py-1.5 text-xs font-medium text-pp-text hover:bg-pp-muted"
                 >
                   Register
                 </Link>
@@ -311,21 +330,23 @@ export function OverviewPage() {
             <div className="space-y-4">
               <EnergyChart
                 data={forecastChartData}
-                color="#10b981"
+                variant="forecast"
+                modelName={latestForecast.model_name}
                 seriesName="Predicted"
-                height={240}
+                showForecastBoundary
+                height={250}
               />
               {forecastStats && (
-                <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-950">
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-pp-border-subtle bg-pp-muted p-3 text-xs">
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400">24h Predicted Total</span>
-                    <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                    <span className="text-pp-text-secondary">24h Predicted Total</span>
+                    <p className="mt-0.5 font-mono text-sm font-bold text-pp-text tabular-nums">
                       {formatKwh(forecastStats.total, 2)}
                     </p>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400">Peak Forecast Hour</span>
-                    <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                    <span className="text-pp-text-secondary">Peak Forecast Hour</span>
+                    <p className="mt-0.5 font-mono text-sm font-bold text-pp-text tabular-nums">
                       {formatKwh(forecastStats.peak.predicted_energy_kwh)} ({forecastStats.peak.horizon})
                     </p>
                   </div>
@@ -339,15 +360,15 @@ export function OverviewPage() {
       </div>
 
       {/* Bottom Summary Row */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Card
           title="Recent Forecast Activity"
-          className="lg:col-span-2"
+          className="xl:col-span-2"
           action={
             isAuthenticated ? (
               <Link
                 to="/history"
-                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-pp-accent hover:text-pp-accent-hover"
               >
                 View all runs <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
@@ -358,35 +379,35 @@ export function OverviewPage() {
             <EmptyState message="Sign in to view your recent forecast runs." />
           ) : recentRuns.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <table className="pp-table">
+                <thead>
                   <tr>
-                    <th scope="col" className="pb-2.5 font-medium">Origin</th>
-                    <th scope="col" className="pb-2.5 font-medium">Model</th>
-                    <th scope="col" className="pb-2.5 font-medium">Source</th>
-                    <th scope="col" className="pb-2.5 font-medium">Generated</th>
-                    <th scope="col" className="pb-2.5 text-right font-medium">Inspect</th>
+                    <th scope="col" className="!pl-0">Origin</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Source</th>
+                    <th scope="col">Generated</th>
+                    <th scope="col" className="!pr-0 text-right">Inspect</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                <tbody>
                   {recentRuns.map((run) => (
                     <tr key={run.run_id}>
-                      <td className="py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                      <td className="!pl-0 font-mono text-pp-text tabular-nums">
                         {formatNaiveTimestamp(run.forecast_origin)}
                       </td>
-                      <td className="py-2.5">
-                        <Badge variant={run.model_name === 'GradientBoosting' ? 'emerald' : 'sky'}>
+                      <td>
+                        <Badge variant={run.model_name === 'GradientBoosting' ? 'navy' : 'steel'}>
                           {run.model_name}
                         </Badge>
                       </td>
-                      <td className="py-2.5 text-slate-600 dark:text-slate-400">{run.source}</td>
-                      <td className="py-2.5 text-slate-500 dark:text-slate-400">
+                      <td className="text-pp-text-secondary">{run.source}</td>
+                      <td className="text-pp-text-secondary tabular-nums">
                         {formatUtcTimestamp(run.created_at)}
                       </td>
-                      <td className="py-2.5 text-right">
+                      <td className="!pr-0 text-right">
                         <Link
                           to={`/history?run=${run.run_id}`}
-                          className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                          className="font-semibold text-pp-accent hover:underline"
                         >
                           Details
                         </Link>
@@ -408,39 +429,39 @@ export function OverviewPage() {
           action={
             <Link
               to="/models"
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-pp-accent hover:text-pp-accent-hover"
             >
               Metrics <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           }
         >
           {selectedModelMeta ? (
-            <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Active Family</span>
-                <Badge variant="emerald">{selectedModelMeta.model_name}</Badge>
+            <div className="divide-y divide-pp-border-subtle text-xs">
+              <div className="flex items-center justify-between py-2.5 first:pt-0">
+                <span className="text-pp-text-secondary">Active Family</span>
+                <Badge variant="brand">{selectedModelMeta.model_name}</Badge>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Estimator</span>
-                <span className="font-mono text-slate-800 dark:text-slate-200">
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <span className="shrink-0 text-pp-text-secondary">Estimator</span>
+                <span className="truncate text-right font-mono text-[11px] font-medium text-pp-text">
                   {selectedModelMeta.sample_horizon_metadata.model_type}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Horizons</span>
-                <span className="font-medium text-slate-800 dark:text-slate-200">
+              <div className="flex items-center justify-between py-2.5">
+                <span className="text-pp-text-secondary">Horizons</span>
+                <span className="font-semibold text-pp-text tabular-nums">
                   {selectedModelMeta.supported_horizons.length} (1h–24h)
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">1h Test MAE</span>
-                <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
+              <div className="flex items-center justify-between py-2.5">
+                <span className="text-pp-text-secondary">1h Test MAE</span>
+                <span className="font-mono font-semibold text-pp-text tabular-nums">
                   {selectedModelMeta.sample_horizon_metadata.test_mae.toFixed(4)} kWh
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Features / Horizon</span>
-                <span className="font-medium text-slate-800 dark:text-slate-200">
+              <div className="flex items-center justify-between py-2.5 last:pb-0">
+                <span className="text-pp-text-secondary">Features / Horizon</span>
+                <span className="font-semibold text-pp-text tabular-nums">
                   {selectedModelMeta.sample_horizon_metadata.feature_names.length}
                 </span>
               </div>

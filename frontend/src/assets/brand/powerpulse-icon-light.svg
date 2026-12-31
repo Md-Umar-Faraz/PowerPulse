@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" role="img" aria-label="PowerPulse monogram">
+  <title>PowerPulse</title>
+  <!-- Upper-right orbital swoosh -->
+  <path d="M58 18 C84 5 110 15 108 38 C106 53 96 66 80 76 C92 63 99 48 97 35 C95 21 79 16 58 22 Z" fill="#54718F"/>
+  <!-- Lower-left orbital swoosh -->
+  <path d="M47 54 C24 64 9 79 12 95 C15 107 28 111 46 105 C30 106 20 101 19 92 C18 79 30 67 51 58 Z" fill="#54718F"/>
+  <!-- Slanted uppercase P monogram -->
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M36 22 H77 C96 22 105 34 100 52 C96 68 81 77 62 77 H48 L39 106 H24 L36 22 Z M52 36 L47 64 H63 C74 64 83 58 85 49 C87 40 81 36 71 36 H52 Z" fill="#17243D"/>
+  <!-- Ascending analytics bars inside bowl -->
+  <rect x="54" y="54" width="6.5" height="9" rx="1.2" fill="#54718F"/>
+  <rect x="63.5" y="48" width="6.5" height="15" rx="1.2" fill="#54718F"/>
+  <rect x="73" y="41" width="6.5" height="22" rx="1.2" fill="#54718F"/>
+  <!-- Integrated lightning bolt cutting through stem -->
+  <path d="M49 54 L31 81 H42 L26 112 L59 73 H47 L58 54 Z" fill="#F5C542" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
+</svg>
