@@ -8,20 +8,44 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import threading
+import time
 from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import joblib
 
-from app.core.exceptions import InvalidModelError, ModelArtifactError
+from app.core.exceptions import (
+    ClientDisconnectedError,
+    InvalidModelError,
+    ModelArtifactError,
+    ModelBusyError,
+)
 
 
 SUPPORTED_MODELS = ("GradientBoosting", "RandomForest")
 HORIZONS = tuple(range(1, 25))
+
+
+def _load_malloc_trim() -> Callable[[int], int] | None:
+    """Return Linux/glibc malloc_trim(0) handle when available, else None."""
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        fn = libc.malloc_trim
+        fn.argtypes = [ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        return fn
+    except Exception:
+        return None
+
+
+_MALLOC_TRIM = _load_malloc_trim()
 
 
 @dataclass(frozen=True)
@@ -42,9 +66,21 @@ class ModelRegistry:
         preload_gb: bool = True,
         rf_cache_max_size: int = 3,
         enabled_models: tuple[str, ...] | list[str] | None = None,
+        rf_max_concurrent: int = 1,
+        rf_max_queued: int = 1,
+        rf_memory_trim_interval: int = 4,
+        rf_queue_wait_timeout_seconds: float = 45.0,
     ) -> None:
         if not 1 <= rf_cache_max_size <= 24:
             raise ValueError("rf_cache_max_size must be between 1 and 24")
+        if rf_max_concurrent < 1:
+            raise ValueError("rf_max_concurrent must be at least 1")
+        if rf_max_queued < 0:
+            raise ValueError("rf_max_queued must be non-negative")
+        if rf_memory_trim_interval < 0:
+            raise ValueError("rf_memory_trim_interval must be non-negative")
+        if rf_queue_wait_timeout_seconds <= 0:
+            raise ValueError("rf_queue_wait_timeout_seconds must be positive")
 
         if enabled_models is None:
             resolved_enabled = SUPPORTED_MODELS
@@ -65,14 +101,86 @@ class ModelRegistry:
         self.preload_gb = preload_gb
         self.rf_cache_max_size = rf_cache_max_size
         self.enabled_models: tuple[str, ...] = resolved_enabled
+        self.rf_max_concurrent = rf_max_concurrent
+        self.rf_max_queued = rf_max_queued
+        self.rf_memory_trim_interval = rf_memory_trim_interval
+        self.rf_queue_wait_timeout_seconds = rf_queue_wait_timeout_seconds
 
+        # Lock hierarchy: _rf_exec_semaphore -> _rf_load_lock -> _lock.
+        # _rf_queue_lock is a leaf lock protecting _rf_in_flight only.
         self._lock = threading.RLock()
+        self._rf_load_lock = threading.Lock()
+        self._rf_queue_lock = threading.Lock()
+        self._rf_exec_semaphore = threading.BoundedSemaphore(rf_max_concurrent)
+        self._rf_in_flight = 0
+        self._rf_max_in_flight = rf_max_concurrent + rf_max_queued
+        self._rf_eviction_count = 0
+
         self._gb_models: dict[int, LoadedModelEntry] = {}
         self._rf_cache: OrderedDict[int, LoadedModelEntry] = OrderedDict()
         self._metadata_cache: dict[tuple[str, int], dict[str, Any]] = {}
 
         if preload_gb and "GradientBoosting" in self.enabled_models:
             self.preload_gradient_boosting()
+
+    @staticmethod
+    def trim_memory() -> bool:
+        """Ask glibc to release free heap arenas back to the OS on Linux."""
+        if _MALLOC_TRIM is None:
+            return False
+        try:
+            return bool(_MALLOC_TRIM(0))
+        except Exception:
+            return False
+
+    @contextmanager
+    def rf_execution_slot(
+        self,
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> Iterator[None]:
+        """Bound concurrent and queued RandomForest forecast runs without blocking GradientBoosting."""
+        if cancel_check is not None and cancel_check():
+            raise ClientDisconnectedError("Forecast request was cancelled by the client.")
+
+        with self._rf_queue_lock:
+            if self._rf_in_flight >= self._rf_max_in_flight:
+                raise ModelBusyError(
+                    "RandomForest forecasting is currently at capacity. Please retry shortly or select GradientBoosting.",
+                    details={
+                        "retry_after_seconds": 15,
+                        "max_concurrent": self.rf_max_concurrent,
+                        "max_queued": self.rf_max_queued,
+                    },
+                )
+            self._rf_in_flight += 1
+
+        acquired = False
+        try:
+            deadline = time.monotonic() + self.rf_queue_wait_timeout_seconds
+            while not self._rf_exec_semaphore.acquire(timeout=0.25):
+                if cancel_check is not None and cancel_check():
+                    raise ClientDisconnectedError("Forecast request was cancelled by the client.")
+                if time.monotonic() >= deadline:
+                    raise ModelBusyError(
+                        "RandomForest forecasting queue wait timed out. Please retry shortly or select GradientBoosting.",
+                        details={
+                            "retry_after_seconds": 15,
+                            "max_concurrent": self.rf_max_concurrent,
+                            "max_queued": self.rf_max_queued,
+                        },
+                    )
+            acquired = True
+            if cancel_check is not None and cancel_check():
+                raise ClientDisconnectedError("Forecast request was cancelled by the client.")
+            yield
+        finally:
+            if acquired:
+                self._rf_exec_semaphore.release()
+                if self.rf_memory_trim_interval > 0:
+                    self.trim_memory()
+            with self._rf_queue_lock:
+                self._rf_in_flight -= 1
 
     def _artifact_paths(self, model_name: str, horizon: int) -> tuple[Path, Path]:
         if model_name not in SUPPORTED_MODELS:
@@ -146,21 +254,36 @@ class ModelRegistry:
                     self._gb_models[horizon] = self._load_entry("GradientBoosting", horizon)
                 return self._gb_models[horizon]
 
-        # RandomForest: bounded LRU cache
+        # RandomForest: bounded LRU cache with serialized miss loading and evict-before-load
         with self._lock:
             if horizon in self._rf_cache:
                 self._rf_cache.move_to_end(horizon)
                 return self._rf_cache[horizon]
 
-        entry = self._load_entry("RandomForest", horizon)
-        with self._lock:
-            if horizon in self._rf_cache:
-                self._rf_cache.move_to_end(horizon)
-                return self._rf_cache[horizon]
-            self._rf_cache[horizon] = entry
-            while len(self._rf_cache) > self.rf_cache_max_size:
-                self._rf_cache.popitem(last=False)
-            return entry
+        with self._rf_load_lock:
+            evicted_entries: list[LoadedModelEntry] = []
+            with self._lock:
+                if horizon in self._rf_cache:
+                    self._rf_cache.move_to_end(horizon)
+                    return self._rf_cache[horizon]
+                while len(self._rf_cache) >= self.rf_cache_max_size:
+                    _, old_entry = self._rf_cache.popitem(last=False)
+                    evicted_entries.append(old_entry)
+
+            had_eviction = bool(evicted_entries)
+            evicted_entries.clear()
+            del evicted_entries
+            if had_eviction and self.rf_memory_trim_interval > 0:
+                self._rf_eviction_count += 1
+                if self._rf_eviction_count % self.rf_memory_trim_interval == 0:
+                    self.trim_memory()
+
+            entry = self._load_entry("RandomForest", horizon)
+            with self._lock:
+                while len(self._rf_cache) >= self.rf_cache_max_size:
+                    self._rf_cache.popitem(last=False)
+                self._rf_cache[horizon] = entry
+                return entry
 
     def validate_all_artifacts(self) -> dict[str, int]:
         """Validate metadata for all 48 horizons and .joblib binaries for enabled model families.

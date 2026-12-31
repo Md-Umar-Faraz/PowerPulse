@@ -196,6 +196,10 @@ async def lifespan(app: FastAPI):
         preload_gb=settings.PRELOAD_GRADIENT_BOOSTING,
         rf_cache_max_size=settings.RF_CACHE_MAX_SIZE,
         enabled_models=settings.ENABLED_FORECAST_MODELS,
+        rf_max_concurrent=settings.RF_MAX_CONCURRENT_FORECASTS,
+        rf_max_queued=settings.RF_MAX_QUEUED_FORECASTS,
+        rf_memory_trim_interval=settings.RF_MEMORY_TRIM_INTERVAL,
+        rf_queue_wait_timeout_seconds=settings.RF_QUEUE_WAIT_TIMEOUT_SECONDS,
     )
     registry.validate_all_artifacts()
     app.state.model_registry = registry
@@ -314,7 +318,7 @@ def create_app(
             headers.update(exc.rate_limit_headers)
         if exc.status_code == 401:
             headers["WWW-Authenticate"] = "Bearer"
-        if exc.status_code == 429 and "retry_after_seconds" in exc.details:
+        if exc.status_code in (429, 503) and "retry_after_seconds" in exc.details:
             headers["Retry-After"] = str(exc.details["retry_after_seconds"])
 
         return JSONResponse(

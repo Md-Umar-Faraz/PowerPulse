@@ -1,4 +1,4 @@
-# Production single-service Docker image for PowerPulse (React SPA + FastAPI + GB-only models).
+# Production single-service Docker image for PowerPulse (React SPA + FastAPI + GB + bounded-cache RF).
 # Preserves separate backend/Dockerfile + frontend/Dockerfile + docker-compose.yml for local development.
 
 # Stage 1: Build React + TypeScript + Vite SPA bundle with pinned lockfile
@@ -34,8 +34,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ML_MODELS_DIR=/app/ml/models \
     SERVE_FRONTEND_DIST=true \
     FRONTEND_DIST_DIR=/app/frontend/dist \
-    ENABLED_FORECAST_MODELS=GradientBoosting \
+    ENABLED_FORECAST_MODELS=GradientBoosting,RandomForest \
     PRELOAD_GRADIENT_BOOSTING=true \
+    RF_CACHE_MAX_SIZE=1 \
+    RF_MAX_CONCURRENT_FORECASTS=1 \
+    RF_MAX_QUEUED_FORECASTS=1 \
+    RF_MEMORY_TRIM_INTERVAL=4 \
+    RF_QUEUE_WAIT_TIMEOUT_SECONDS=45.0 \
     DEFAULT_MODEL=auto \
     DB_DISABLE_PREPARED_STATEMENTS=true \
     ENVIRONMENT=production \
@@ -66,10 +71,10 @@ COPY data/processed/hourly_energy.csv \
      /app/data/processed/
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
-# Build-time verified GB-only model archive download (never stores secrets in image)
+# Build-time verified model archive download (never stores secrets in image)
 ARG MODEL_ARCHIVE_URL=""
 ARG MODEL_ARCHIVE_SHA256=""
-ARG MODEL_ARCHIVE_PROFILE="gb-only"
+ARG MODEL_ARCHIVE_PROFILE="full"
 ARG ALLOW_INSECURE_HTTP="false"
 
 RUN set -eu; \
@@ -83,8 +88,8 @@ RUN set -eu; \
         echo "Missing built frontend index: /app/frontend/dist/index.html" >&2; \
         exit 1; \
     fi; \
-    if [ "$MODEL_ARCHIVE_PROFILE" != "gb-only" ]; then \
-        echo "Single-service production build requires MODEL_ARCHIVE_PROFILE=gb-only." >&2; \
+    if [ "$MODEL_ARCHIVE_PROFILE" != "full" ] && [ "$MODEL_ARCHIVE_PROFILE" != "gb-only" ]; then \
+        echo "MODEL_ARCHIVE_PROFILE must be 'full' or 'gb-only'." >&2; \
         exit 1; \
     fi; \
     if [ -z "$MODEL_ARCHIVE_URL" ] || [ -z "$MODEL_ARCHIVE_SHA256" ]; then \
@@ -103,8 +108,10 @@ RUN set -eu; \
     gb_count="$(ls -1 /app/ml/models/GradientBoosting_horizon_*h.joblib | wc -l)"; \
     meta_count="$(ls -1 /app/ml/models/*_meta.json | wc -l)"; \
     rf_count="$(ls -1 /app/ml/models/RandomForest_horizon_*h.joblib 2>/dev/null | wc -l || true)"; \
-    if [ "$gb_count" != "24" ] || [ "$meta_count" != "48" ] || [ "$rf_count" != "0" ]; then \
-        echo "Unexpected model artifact counts in /app/ml/models: gb=$gb_count meta=$meta_count rf=$rf_count" >&2; \
+    expected_rf=24; \
+    if [ "$MODEL_ARCHIVE_PROFILE" = "gb-only" ]; then expected_rf=0; fi; \
+    if [ "$gb_count" != "24" ] || [ "$meta_count" != "48" ] || [ "$rf_count" != "$expected_rf" ]; then \
+        echo "Unexpected model artifact counts in /app/ml/models: gb=$gb_count meta=$meta_count rf=$rf_count expected_rf=$expected_rf" >&2; \
         exit 1; \
     fi; \
     chmod 0755 /app/ml/models; \

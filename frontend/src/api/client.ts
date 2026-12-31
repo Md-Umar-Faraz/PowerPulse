@@ -7,6 +7,12 @@ const baseURL = rawBaseUrl !== undefined ? rawBaseUrl : ''
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000
 export const COLD_START_REQUEST_TIMEOUT_MS = 65000
 
+const rawForecastTimeoutMs = Number(import.meta.env.VITE_FORECAST_TIMEOUT_MS)
+export const FORECAST_REQUEST_TIMEOUT_MS =
+  Number.isFinite(rawForecastTimeoutMs) && rawForecastTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
+    ? Math.floor(rawForecastTimeoutMs)
+    : 90000
+
 const REFRESH_LOCK_NAME = 'powerpulse_auth_refresh'
 const DEFAULT_LOCK_TIMEOUT_MS = 10000
 const AUTH_CHANNEL_NAME = 'powerpulse_auth_events'
@@ -320,6 +326,14 @@ apiClient.interceptors.response.use(
 
 export function extractApiError(err: unknown): NormalizedApiError {
   if (err instanceof NormalizedApiError) return err
+
+  if (
+    axios.isCancel(err) ||
+    (axios.isAxiosError(err) && err.code === 'ERR_CANCELED') ||
+    (err instanceof DOMException && err.name === 'AbortError')
+  ) {
+    return new NormalizedApiError('Forecast request was cancelled.', 'request_cancelled')
+  }
 
   if (axios.isAxiosError(err)) {
     const axiosErr = err as AxiosError<ApiErrorEnvelope | { detail?: unknown }>

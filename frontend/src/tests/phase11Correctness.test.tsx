@@ -540,10 +540,13 @@ describe('Phase 11.2 — Frontend Correctness Fixes', () => {
       fireEvent.submit(form)
       fireEvent.submit(form)
       expect(generateSpy).toHaveBeenCalledTimes(1)
-      expect(generateSpy).toHaveBeenCalledWith({
-        forecast_origin: '2010-08-15T12:00:00',
-        model: 'auto',
-      })
+      expect(generateSpy).toHaveBeenCalledWith(
+        {
+          forecast_origin: '2010-08-15T12:00:00',
+          model: 'auto',
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
 
       resolveDeferred(expectedRun)
 

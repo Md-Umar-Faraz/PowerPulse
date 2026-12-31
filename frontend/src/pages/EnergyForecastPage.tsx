@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Loader2, Play, Sparkles } from 'lucide-react'
+import { Download, Loader2, Play, Sparkles, X } from 'lucide-react'
 import { powerpulseApi } from '../api/powerpulse'
-import { NormalizedApiError } from '../api/client'
+import { FORECAST_REQUEST_TIMEOUT_MS, NormalizedApiError } from '../api/client'
 import type { ForecastModelOption, ForecastRunResponse } from '../types/api'
 import {
   formatKwh,
@@ -38,6 +38,13 @@ export function EnergyForecastPage() {
   const [error, setError] = useState<NormalizedApiError | null>(null)
   const [forecast, setForecast] = useState<ForecastRunResponse | null>(null)
   const submittingRef = useRef(false)
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort()
+    }
+  }, [])
 
   const loadInitialData = useCallback(async () => {
     setInitError(null)
@@ -108,12 +115,24 @@ export function EnergyForecastPage() {
 
     submittingRef.current = true
     setGenerating(true)
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    const effectiveModel =
+      model === 'auto' ? resolvedAutoModel : model
     try {
       const normalizedOrigin = `${trimmedOrigin}:00`.slice(0, 19)
-      const result = await powerpulseApi.generateForecast({
-        forecast_origin: normalizedOrigin,
-        model,
-      })
+      const result = await powerpulseApi.generateForecast(
+        {
+          forecast_origin: normalizedOrigin,
+          model,
+        },
+        {
+          signal: controller.signal,
+          ...(effectiveModel === 'RandomForest'
+            ? { timeoutMs: FORECAST_REQUEST_TIMEOUT_MS }
+            : {}),
+        }
+      )
       setForecast(result)
     } catch (err) {
       setError(
@@ -122,9 +141,16 @@ export function EnergyForecastPage() {
           : new NormalizedApiError('Forecast generation failed.', 'unexpected_error')
       )
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
       submittingRef.current = false
       setGenerating(false)
     }
+  }
+
+  const handleCancelGenerate = () => {
+    abortControllerRef.current?.abort()
   }
 
   const unavailableModels = useMemo(
@@ -261,7 +287,7 @@ export function EnergyForecastPage() {
               )}
             </div>
 
-            <div className="flex items-end">
+            <div className="flex items-end gap-2">
               <button
                 type="submit"
                 disabled={generating || !hasAnySupportedModel}
@@ -279,8 +305,24 @@ export function EnergyForecastPage() {
                   </>
                 )}
               </button>
+              {generating && (
+                <button
+                  type="button"
+                  onClick={handleCancelGenerate}
+                  aria-label="Cancel forecast request"
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
+          {generating && (model === 'RandomForest' || (model === 'auto' && resolvedAutoModel === 'RandomForest')) && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              RandomForest loads 24 ensemble trees sequentially and may take 10–30 seconds on free-tier instances.
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">

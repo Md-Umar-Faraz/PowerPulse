@@ -144,7 +144,7 @@ PowerPulse runs in production as a **single Render Free Web Service** paired wit
 1. **Single-Service Container (Root [`Dockerfile`](../Dockerfile)):**
    - Multi-stage Docker build: Stage 1 (`node:22-alpine`) builds the React/Vite bundle with `VITE_API_BASE_URL=""` for same-origin API requests; Stage 2 (`python:3.13-slim`) runs FastAPI + single-worker Uvicorn (`--workers 1 --port ${PORT:-8000}`) as non-root `appuser` (`UID 1001`).
    - FastAPI serves `/assets/*` (1-year immutable cache) and React Router SPA routes (`Cache-Control: no-cache`) alongside `/api/v1/*`, `/health/live`, and `/health/ready`, keeping cookies, CSRF, and API traffic strictly same-origin.
-   - **GB-Only Profile (`ENABLED_FORECAST_MODELS=GradientBoosting`):** Build-time download fetches [`ml-models-gb-v1.tar.gz`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-gb-v1) (`gb-only` profile, verified SHA-256), installing all `24` `GradientBoosting` binaries and all `48` `*_meta.json` metadata files (`0` `RandomForest` binaries) so runtime RSS stays within Render Free's `512 MB` RAM limit.
+   - **Dual-Model Free-Tier Profile (`GradientBoosting` + bounded-cache `RandomForest`):** By default, the root [`Dockerfile`](../Dockerfile) now sets `MODEL_ARCHIVE_PROFILE=full`, `ENABLED_FORECAST_MODELS=GradientBoosting,RandomForest`, `RF_CACHE_MAX_SIZE=1`, `RF_MAX_CONCURRENT_FORECASTS=1`, `RF_MAX_QUEUED_FORECASTS=1`, and `RF_MEMORY_TRIM_INTERVAL=4`. Build-time download fetches [`ml-models-v1.tar.gz`](https://github.com/Md-Umar-Faraz/PowerPulse/releases/tag/ml-models-v1) (verified SHA-256), installing all `24` `GradientBoosting` binaries, all `24` `RandomForest` binaries, and all `48` `*_meta.json` metadata files (`96` artifacts). Only the `24` `GradientBoosting` models (`~9.8 MB`) are preloaded; `RandomForest` models (`~769.5 MB` across `24` files) load strictly one horizon at a time (`RF_CACHE_MAX_SIZE=1`) using evict-before-load, periodic glibc `malloc_trim(0)`, and bounded execution concurrency so RSS/cgroup memory remains safely under Render Free's `512 MB` RAM limit. (`MODEL_ARCHIVE_PROFILE=gb-only` + `ENABLED_FORECAST_MODELS=GradientBoosting` remains supported as an instant rollback option.)
 2. **Probes & Startup Safety:**
    - Render Health Check Path is `/health/live` (returns `200 OK` without hitting Neon during cold starts).
    - `/health/ready` verifies live PostgreSQL `SELECT 1` connectivity and validates all `24` GB models + `48` metadata schemas (`503` otherwise).
@@ -167,12 +167,19 @@ Never store or commit actual secrets, connection strings, or generated keys in G
 | `ALLOWED_HOSTS` | Render Env | No | Explicit host allowlist JSON array: `["powerpulse-h55k.onrender.com","127.0.0.1"]` (`127.0.0.1` supports container `HEALTHCHECK`). |
 | `TRUSTED_PROXY_CIDRS` | Render Env | No | Remains restricted to loopback defaults `["127.0.0.1/32","::1/128"]` (required explicitly in `ENVIRONMENT=production`). |
 | `TRUST_CLOUDFLARE_RENDER_IP_HEADER` | Render Env (optional) | No | Currently **`false`** (default). Do **not** assume `CF-Connecting-IP` is live-verified or trusted unless a dedicated live spoof test confirms Render's ingress overwrites the header. |
-| `MODEL_ARCHIVE_URL` | Render Env (build arg) | No | Public HTTPS release URL for `ml-models-gb-v1.tar.gz`. |
-| `MODEL_ARCHIVE_SHA256` | Render Env (build arg) | No | Expected 64-hex SHA-256 checksum verified prior to archive extraction. |
+| `MODEL_ARCHIVE_URL` | Render Env (build arg) | No | Public HTTPS release URL for `ml-models-v1.tar.gz` (or `ml-models-gb-v1.tar.gz` for GB-only rollback). |
+| `MODEL_ARCHIVE_SHA256` | Render Env (build arg) | No | Expected 64-hex SHA-256 checksum verified prior to archive extraction (`155daf20bbc42384fcdeca41cdb27d665d02f4417128297b96d0b893992cc076` for `ml-models-v1.tar.gz`). |
+| `MODEL_ARCHIVE_PROFILE` | Render Env (build arg, optional) | No | Defaults to `full` (96 files) in root [`Dockerfile`](../Dockerfile); set `gb-only` (72 files) if rolling back to GB-only mode. |
+| `ENABLED_FORECAST_MODELS` | Render Env (optional) | No | Baked as `GradientBoosting,RandomForest` in root [`Dockerfile`](../Dockerfile); override to `GradientBoosting` for GB-only rollback. |
+| `RF_CACHE_MAX_SIZE` | Render Env (optional) | No | Baked as `1` in root [`Dockerfile`](../Dockerfile) (`3` default locally); set `24` on `>= 2 GB` instances for warm RF inference. |
+| `RF_MAX_CONCURRENT_FORECASTS` | Render Env (optional) | No | Baked as `1` to prevent parallel `RandomForest` deserialization spikes on 512 MB instances. |
+| `RF_MAX_QUEUED_FORECASTS` | Render Env (optional) | No | Baked as `1` (max `2` total active + queued RF requests before returning `HTTP 503` `model_busy`). |
+| `RF_MEMORY_TRIM_INTERVAL` | Render Env (optional) | No | Baked as `4` (calls Linux glibc `malloc_trim(0)` every 4 RF evictions and after RF forecast completion). |
+| `RF_QUEUE_WAIT_TIMEOUT_SECONDS` | Render Env (optional) | No | Baked as `45.0` (maximum queue wait before failing cleanly with `HTTP 503` `model_busy`). |
 | `LOG_LEVEL` | Render Env (optional) | No | Structured logging verbosity (`INFO` or `WARNING`). |
 | `PORT` | Render-managed | No | Platform-injected listen port bound automatically by Uvicorn (`${PORT:-8000}`). |
 
-*(Note: `ENVIRONMENT=production`, `SERVE_FRONTEND_DIST=true`, `ENABLED_FORECAST_MODELS=GradientBoosting`, `PRELOAD_GRADIENT_BOOSTING=true`, `DEFAULT_MODEL=auto`, `DB_DISABLE_PREPARED_STATEMENTS=true`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, and `HTTPS_ENABLED=true` are baked into the root [`Dockerfile`](../Dockerfile).)*
+*(Note: `ENVIRONMENT=production`, `SERVE_FRONTEND_DIST=true`, `PRELOAD_GRADIENT_BOOSTING=true`, `DEFAULT_MODEL=auto`, `DB_DISABLE_PREPARED_STATEMENTS=true`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=lax`, and `HTTPS_ENABLED=true` are also baked into the root [`Dockerfile`](../Dockerfile).)*
 
 ### Security & Proxy Trust Posture
 - **Current Proxy Trust:** `TRUSTED_PROXY_CIDRS` remains restricted to `["127.0.0.1/32","::1/128"]`, and `TRUST_CLOUDFLARE_RENDER_IP_HEADER` is **`false`**. `CF-Connecting-IP` is neither trusted nor claimed to be live-verified in this state. Enabling `TRUST_CLOUDFLARE_RENDER_IP_HEADER=true` requires a separate live verification check confirming Render's edge overwrites client-supplied `CF-Connecting-IP` values.
@@ -183,3 +190,28 @@ Never store or commit actual secrets, connection strings, or generated keys in G
 - **Neon Free Autosuspend:** Neon suspends idle compute after **5 minutes** of inactivity; waking adds a brief delay on the first query (`pool_recycle=240` avoids stale pooled sockets).
 - **Shared Quotas & Ephemeral Disk:** Render Hobby workspaces share `750` free instance hours, `5 GB` outbound bandwidth, and `500` build minutes per month across services, and free containers have an ephemeral filesystem with no SSH shell. Neon Free includes `100` CU-hours, `1 GB` storage, and `5 GB` egress per project per month. Do **not** attach external uptime pingers (which burn shared monthly hours and compute).
 - **Backups:** See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) for Neon direct-connection `pg_dump -Fc` and local Docker Compose backup procedures.
+
+### Free-Tier Dual-Model Behavior, Benchmarks & Rollback
+
+When configured with the full archive (`ml-models-v1.tar.gz`) and the free-tier memory controls baked into [`Dockerfile`](../Dockerfile), both `GradientBoosting` and `RandomForest` were verified inside an isolated Linux container under strict `--memory=512m --memory-swap=512m --cpus=0.1` limits against PostgreSQL 16:
+
+1. **Memory Management & Measured Footprint (`512 MiB` limit):**
+   - **Evict-before-load (`RF_CACHE_MAX_SIZE=1`):** Evicts the prior horizon from `_rf_cache` and drops local `entry` references before calling `joblib.load()` on the next horizon, preventing old and new `~35–70 MiB` `RandomForest` trees from overlapping in cache.
+   - **Targeted `malloc_trim(0)` (`RF_MEMORY_TRIM_INTERVAL=4`):** Calls Linux/glibc `malloc_trim(0)` every 4 evictions and once at completion of an RF forecast instead of walking the full heap with `gc.collect()` on every horizon.
+   - **DB Session Release:** [`generate_forecast`](../backend/app/services/forecast_service.py) ends its read transaction (`db.rollback()`) right after fetching the 168-hour history window so pooled PostgreSQL connections are not held idle during ML inference.
+   - **Measured Container Memory (`512 MiB`, `0.1` CPU):** Baseline Uvicorn (`220.1 MiB` `VmRSS` / `176.7 MiB` cgroup), `GradientBoosting` 24h (`224.3 MiB` `VmRSS`, `232.3 MiB` cgroup peak), cold `RandomForest` 24h (`256.9 MiB` `VmRSS`, `284.7 MiB` cgroup peak), repeat `RandomForest` 24h (`258.0 MiB` `VmRSS`, `284.7 MiB` cgroup peak), and 4 concurrent `RandomForest` + simultaneous `GradientBoosting` requests (`356.8 MiB` `VmHWM` / `317.9 MiB` cgroup peak, `258.2 MiB` settled `VmRSS`, zero OOM kills).
+2. **Concurrency Controls, Inference Latency & Request Timeouts:**
+   - **Bounded RF Execution (`RF_MAX_CONCURRENT_FORECASTS=1`, `RF_MAX_QUEUED_FORECASTS=1`):** At most 1 `RandomForest` 24h forecast executes and 1 waits (`max 2` slots). Additional concurrent `RandomForest` requests fail immediately with `HTTP 503` (`code: "model_busy"`, `Retry-After: 15`) rather than accumulating unbounded threads or exhausting RAM. `GradientBoosting` inference does **not** acquire the RF lock and remained responsive (`~0.99 s` under `0.1` CPU) even while RF inference ran.
+   - **Measured Latency (`--cpus=0.1` simulation vs Render Free live variance):** In local `0.1` CPU simulation, `GradientBoosting` 24h completed in `705.5 ms`, cold `RandomForest` 24h in `14.7 s`, repeat `RandomForest` 24h in `8.8 s`, and a queued 2nd concurrent `RandomForest` in `22.7 s`. *(Real hosted latency depends on Render shared host contention and Neon round-trips; because `RF_CACHE_MAX_SIZE=1` has a `0%` inter-forecast hit rate across the 24-horizon loop, every RF forecast reloads all `24` files from disk.)*
+   - **Frontend Timeouts & Cancellation:** Ordinary requests keep `DEFAULT_REQUEST_TIMEOUT_MS = 30000`, while `RandomForest` forecasts use `FORECAST_REQUEST_TIMEOUT_MS = 90000` (configurable at build time via `VITE_FORECAST_TIMEOUT_MS`) and attach an `AbortController` + UI **Cancel** button (`request_cancelled` / `Request.is_disconnected()` check on the backend so aborted runs stop cleanly before persisting rows). Render Web Services allow HTTP requests up to 100 minutes before platform timeout.
+3. **Known Limitations vs. Standard `2 GB` (`1c-2g`) Upgrade:**
+   - Container image size increases from `~771 MB` (`gb-only`) to **`1,762.58 MiB` (`~1.85 GB`)** when bundling all 48 `.joblib` artifacts (`< 10 GB` Render limit).
+   - `RandomForest` concurrency on 512 MB is capped at 1 running + 1 waiting (`503 model_busy` beyond 2 concurrent RF callers).
+   - Upgrading to **Render Standard (`1c-2g`: `2 GB` RAM, `1` CPU)** allows `RF_CACHE_MAX_SIZE=24` (`~1,006 MiB` `VmRSS`, leaving `~1 GB` safety margin), dropping repeated 24h `RandomForest` inference from `~8.8–14.7 s` to **`~94.6 ms`**.
+
+#### Rollback Instructions (Revert Hosted Service to `GradientBoosting`-Only)
+If an environment requires reverting to the smaller `gb-only` profile (`~771 MB` image, zero `RandomForest` disk footprint):
+1. Set Render build arg `MODEL_ARCHIVE_PROFILE=gb-only`.
+2. Set `MODEL_ARCHIVE_URL=https://github.com/Md-Umar-Faraz/PowerPulse/releases/download/ml-models-gb-v1/ml-models-gb-v1.tar.gz` and `MODEL_ARCHIVE_SHA256=a88e49e6ec2e3133083777ec325aa50a51a8e9b31e5ba32237f9edeac629ff0b`.
+3. Set runtime env `ENABLED_FORECAST_MODELS=GradientBoosting`.
+4. Trigger a clean image rebuild/deploy; `/api/v1/models` immediately advertises `["GradientBoosting"]` and dynamically disables `RandomForest` selection in the UI while preserving all historical comparison metrics.

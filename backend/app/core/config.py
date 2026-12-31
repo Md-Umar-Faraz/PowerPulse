@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     ]
     PRELOAD_GRADIENT_BOOSTING: bool = True
     RF_CACHE_MAX_SIZE: int = Field(default=3, ge=1, le=24)
+    RF_MAX_CONCURRENT_FORECASTS: int = Field(default=1, ge=1, le=4)
+    RF_MAX_QUEUED_FORECASTS: int = Field(default=1, ge=0, le=16)
+    RF_MEMORY_TRIM_INTERVAL: int = Field(default=4, ge=0, le=24)
+    RF_QUEUE_WAIT_TIMEOUT_SECONDS: float = Field(default=45.0, ge=0.5, le=300.0)
 
     # Authentication & JWT Settings
     JWT_SECRET_KEY: str = ""

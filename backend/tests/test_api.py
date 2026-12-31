@@ -558,6 +558,160 @@ def test_rf_only_api_mode_auto_fallback_and_gb_rejection(
         assert points_after == points_before
 
 
+def test_rf_capacity_exhaustion_returns_503_while_gb_remains_responsive(
+    seeded_engine,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+) -> None:
+    """Verify saturated RF inference fails cleanly with 503 Retry-After while GB still succeeds."""
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=ml_models_dir,
+        ENABLED_FORECAST_MODELS=["GradientBoosting", "RandomForest"],
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=1,
+        RF_MAX_CONCURRENT_FORECASTS=1,
+        RF_MAX_QUEUED_FORECASTS=0,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(client, f"rfbusy_{uuid.uuid4().hex[:8]}@powerpulse.local")
+        registry = app.state.model_registry
+
+        # Simulate active RF slot already occupied
+        with registry.rf_execution_slot():
+            rf_busy = client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+                headers=headers,
+            )
+            assert rf_busy.status_code == 503
+            assert rf_busy.json()["error"]["code"] == "model_busy"
+            assert rf_busy.headers.get("Retry-After") == "15"
+
+            # GradientBoosting stays completely responsive while RF is saturated
+            gb_ok = client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+                headers=headers,
+            )
+            assert gb_ok.status_code == 201
+            assert gb_ok.json()["model_name"] == "GradientBoosting"
+
+        # Once RF slot frees, RandomForest works normally again
+        rf_ok = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "RandomForest"},
+            headers=headers,
+        )
+        assert rf_ok.status_code == 201
+        assert rf_ok.json()["model_name"] == "RandomForest"
+        assert len(rf_ok.json()["points"]) == 24
+        assert client.get("/health/ready").json()["rf_cached_count"] == 1
+
+
+def test_forecast_session_lifecycle_cancellation_and_abandon_on_cancel_false(
+    seeded_engine,
+    data_processed_dir: Path,
+    ml_models_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify abandon_on_cancel=False, DB read rollback before inference, and clean RF abort."""
+    from app.core.exceptions import ClientDisconnectedError
+    from app.services.forecast_service import generate_forecast
+
+    settings = Settings(
+        DATA_PROCESSED_DIR=data_processed_dir,
+        ML_MODELS_DIR=ml_models_dir,
+        ENABLED_FORECAST_MODELS=["GradientBoosting", "RandomForest"],
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=1,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+
+    lifecycle_events: list[str] = []
+
+    def _tracked_db():
+        with Session(seeded_engine) as session:
+            orig_rollback = session.rollback
+            orig_commit = session.commit
+            orig_close = session.close
+
+            def _rollback():
+                lifecycle_events.append("rollback")
+                return orig_rollback()
+
+            def _commit():
+                lifecycle_events.append("commit")
+                return orig_commit()
+
+            def _close():
+                lifecycle_events.append("close")
+                return orig_close()
+
+            monkeypatch.setattr(session, "rollback", _rollback)
+            monkeypatch.setattr(session, "commit", _commit)
+            monkeypatch.setattr(session, "close", _close)
+            yield session
+
+    app.dependency_overrides[get_db] = _tracked_db
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers = _register_and_get_headers(client, f"lifecycle_{uuid.uuid4().hex[:8]}@powerpulse.local")
+        lifecycle_events.clear()
+
+        import anyio.to_thread as to_thread_mod
+        seen_abandon_flags: list[tuple[str, bool]] = []
+        orig_run_sync = to_thread_mod.run_sync
+
+        async def _spy_run_sync(func, *args, abandon_on_cancel=False, **kwargs):
+            seen_abandon_flags.append((getattr(func, "__name__", str(func)), abandon_on_cancel))
+            return await orig_run_sync(func, *args, abandon_on_cancel=abandon_on_cancel, **kwargs)
+
+        monkeypatch.setattr(to_thread_mod, "run_sync", _spy_run_sync)
+
+        resp = client.post(
+            "/api/v1/forecast/generate",
+            json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+            headers=headers,
+        )
+        assert resp.status_code == 201
+        assert ("_execute", False) in seen_abandon_flags
+        assert all(flag is False for _, flag in seen_abandon_flags)
+        assert lifecycle_events == ["rollback", "commit", "close"]
+
+        # Verify RF mid-inference disconnect raises ClientDisconnectedError without DB writes or slot leaks
+        registry = app.state.model_registry
+        with Session(seeded_engine) as sess:
+            runs_before = sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_before = sess.scalar(select(func.count()).select_from(ForecastPoint))
+
+            cancel_calls = 0
+
+            def _cancel_after_two_checks() -> bool:
+                nonlocal cancel_calls
+                cancel_calls += 1
+                return cancel_calls >= 3
+
+            with pytest.raises(ClientDisconnectedError):
+                generate_forecast(
+                    sess,
+                    registry,
+                    forecast_origin=datetime(2010, 11, 26, 20, 0, 0),
+                    requested_model="RandomForest",
+                    cancel_check=_cancel_after_two_checks,
+                )
+
+            runs_after = sess.scalar(select(func.count()).select_from(ForecastRun))
+            points_after = sess.scalar(select(func.count()).select_from(ForecastPoint))
+            assert runs_after == runs_before
+            assert points_after == points_before
+            with registry._rf_queue_lock:
+                assert registry._rf_in_flight == 0
+
+
 def _yield_session(engine):
     with Session(engine) as session:
         yield session

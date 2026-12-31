@@ -9,6 +9,7 @@ import {
   COLD_START_REQUEST_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   extractApiError,
+  FORECAST_REQUEST_TIMEOUT_MS,
   getAccessToken,
   getAuthChannelName,
   invalidateAuthSession,
@@ -955,5 +956,67 @@ describe('Phase 13.4.1: Cross-Tab Web Locks, Epoch Guards & Logout Races', () =>
       { url: '/api/v1/auth/refresh', timeout: COLD_START_REQUEST_TIMEOUT_MS },
     ])
     expect(getAccessToken()).toBeNull()
+  })
+
+  it('uses extended FORECAST_REQUEST_TIMEOUT_MS for RandomForest and classifies aborted requests as request_cancelled', async () => {
+    installMockWebLocks()
+    const recorded: Array<{ model?: string; timeout?: number; hasSignal: boolean }> = []
+    apiClient.defaults.adapter = async (config) => {
+      const parsed = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      recorded.push({
+        model: parsed?.model,
+        timeout: config.timeout,
+        hasSignal: Boolean(config.signal),
+      })
+      return {
+        data: {
+          run_id: 'r-1',
+          model_name: parsed?.model ?? 'GradientBoosting',
+          is_selected_default: true,
+          forecast_origin: '2010-11-26T20:00:00',
+          horizon_count: 24,
+          inference_time_ms: 50,
+          source: 'api',
+          created_at: '2026-12-31T00:00:00Z',
+          points: [],
+        },
+        status: 201,
+        statusText: 'Created',
+        headers: {},
+        config,
+      }
+    }
+
+    expect(FORECAST_REQUEST_TIMEOUT_MS).toBe(90000)
+
+    await powerpulseApi.generateForecast({
+      forecast_origin: '2010-11-26T20:00:00',
+      model: 'GradientBoosting',
+    })
+    await powerpulseApi.generateForecast({
+      forecast_origin: '2010-11-26T20:00:00',
+      model: 'RandomForest',
+    })
+
+    const controller = new AbortController()
+    await powerpulseApi.generateForecast(
+      { forecast_origin: '2010-11-26T20:00:00', model: 'auto' },
+      { signal: controller.signal, timeoutMs: FORECAST_REQUEST_TIMEOUT_MS }
+    )
+
+    expect(recorded).toEqual([
+      { model: 'GradientBoosting', timeout: DEFAULT_REQUEST_TIMEOUT_MS, hasSignal: false },
+      { model: 'RandomForest', timeout: FORECAST_REQUEST_TIMEOUT_MS, hasSignal: false },
+      { model: 'auto', timeout: FORECAST_REQUEST_TIMEOUT_MS, hasSignal: true },
+    ])
+
+    const cancelErr = extractApiError(
+      Object.assign(new Error('canceled'), {
+        isAxiosError: true,
+        code: 'ERR_CANCELED',
+        config: {},
+      })
+    )
+    expect(cancelErr.code).toBe('request_cancelled')
   })
 })

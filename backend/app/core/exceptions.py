@@ -56,6 +56,16 @@ class ModelArtifactError(PowerPulseError):
     code = "model_artifact_error"
 
 
+class ModelBusyError(PowerPulseError):
+    status_code = 503
+    code = "model_busy"
+
+
+class ClientDisconnectedError(PowerPulseError):
+    status_code = 499
+    code = "client_disconnected"
+
+
 class DatabaseUnavailableError(PowerPulseError):
     status_code = 503
     code = "database_unavailable"

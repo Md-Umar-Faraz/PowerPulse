@@ -150,3 +150,100 @@ def test_enabled_forecast_models_env_parsing_and_rf_only_registry(
     assert registry.get_model("RandomForest", 1).metadata["model_name"] == "RandomForest"
     with pytest.raises(InvalidModelError, match="disabled"):
         registry.get_model("GradientBoosting", 1)
+
+
+def test_rf_cache_evicts_before_loading_next_model(ml_models_dir: Path, monkeypatch) -> None:
+    """Ensure LRU eviction occurs before joblib.load() so old and new RF artifacts do not overlap in cache."""
+    cache_len_before_load: list[int] = []
+    registry = ModelRegistry(
+        ml_models_dir,
+        preload_gb=False,
+        rf_cache_max_size=1,
+        rf_memory_trim_interval=0,
+    )
+    orig_load = registry._load_entry
+
+    def _spy_load(model_name: str, horizon: int):
+        if model_name == "RandomForest":
+            cache_len_before_load.append(len(registry._rf_cache))
+        return orig_load(model_name, horizon)
+
+    monkeypatch.setattr(registry, "_load_entry", _spy_load)
+
+    for h in (1, 2, 3):
+        entry = registry.get_model("RandomForest", h)
+        assert entry.metadata["horizon"] == f"{h}h"
+        del entry
+
+    assert cache_len_before_load == [0, 0, 0]
+    assert registry.status()["rf_cached_horizons"] == [3]
+
+
+def test_rf_execution_slot_concurrency_queue_cancellation_and_gb_isolation(ml_models_dir: Path) -> None:
+    """Verify bounded RF concurrency/queue limits, clean cancel release, and zero blocking on GB."""
+    import threading
+    import pytest
+    from app.core.exceptions import ClientDisconnectedError, ModelBusyError
+
+    registry = ModelRegistry(
+        ml_models_dir,
+        preload_gb=True,
+        rf_cache_max_size=1,
+        rf_max_concurrent=1,
+        rf_max_queued=1,
+        rf_queue_wait_timeout_seconds=5.0,
+    )
+
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    results: list[str] = []
+
+    def _worker_one() -> None:
+        with registry.rf_execution_slot():
+            entered_first.set()
+            assert release_first.wait(timeout=5.0)
+            results.append("slot1_done")
+
+    def _worker_two_queued() -> None:
+        with registry.rf_execution_slot():
+            results.append("slot2_done")
+
+    t1 = threading.Thread(target=_worker_one)
+    t1.start()
+    assert entered_first.wait(timeout=2.0)
+
+    # While RF slot 1 runs, GradientBoosting remains non-blocking
+    gb_entry = registry.get_model("GradientBoosting", 1)
+    assert gb_entry.metadata["model_name"] == "GradientBoosting"
+
+    # Queued caller takes the 1 available wait slot
+    t2 = threading.Thread(target=_worker_two_queued)
+    t2.start()
+
+    # Wait until t2 enters _rf_in_flight (1 running + 1 queued == 2 == _rf_max_in_flight)
+    for _ in range(100):
+        with registry._rf_queue_lock:
+            if registry._rf_in_flight == 2:
+                break
+        threading.Event().wait(0.01)
+
+    # 3rd caller immediately fails cleanly with ModelBusyError (503) instead of unbounded queuing
+    with pytest.raises(ModelBusyError) as busy_exc:
+        with registry.rf_execution_slot():
+            pass
+    assert busy_exc.value.status_code == 503
+    assert busy_exc.value.code == "model_busy"
+
+    # Cancelled waiter raises ClientDisconnectedError and leaves slot count balanced
+    cancelled = True
+    with pytest.raises(ClientDisconnectedError):
+        with registry.rf_execution_slot(cancel_check=lambda: cancelled):
+            pass
+
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert results == ["slot1_done", "slot2_done"]
+
+    with registry._rf_queue_lock:
+        assert registry._rf_in_flight == 0

@@ -1,8 +1,10 @@
 """Service for 24-hour forecast generation and forecast history retrieval."""
 
+import logging
 import math
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, select
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import (
     AuthorizationError,
+    ClientDisconnectedError,
     InvalidModelError,
     ModelArtifactError,
     RunNotFoundError,
@@ -25,6 +28,9 @@ from app.schemas.forecast import (
 )
 from app.services.consumption_service import get_latest_valid_observation
 from app.services.metrics_service import get_selected_model_name
+
+
+logger = logging.getLogger("powerpulse.forecast")
 
 
 def _to_run_response(run: ForecastRun, selected_model: str) -> ForecastRunResponse:
@@ -57,6 +63,7 @@ def generate_forecast(
     forecast_origin: datetime | None = None,
     requested_model: str = "auto",
     user_id: uuid.UUID | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> ForecastRunResponse:
     """Build features, run 24-horizon inference, and atomically persist the forecast run."""
     selected_model = get_selected_model_name(db)
@@ -85,29 +92,58 @@ def generate_forecast(
     # Validate history window and construct all 24 horizon feature frames before any DB write
     horizon_frames = build_all_horizon_features_from_db(db, origin)
 
-    start_perf = time.perf_counter()
-    predictions: list[tuple[int, datetime, float]] = []
+    # End the read transaction so a pooled DB connection is not held idle during ML inference
+    try:
+        db.rollback()
+    except Exception as exc:
+        logger.warning(
+            "Pre-inference read rollback failed (%s); continuing with DB session.",
+            type(exc).__name__,
+        )
 
-    for h in HORIZONS:
-        entry = registry.get_model(model_name, h)
-        X_df = horizon_frames[h]
+    # Skip cross-thread disconnect polling on sub-100ms GradientBoosting runs
+    effective_cancel_check = cancel_check if model_name == "RandomForest" else None
 
-        expected_cols = entry.metadata.get("feature_names")
-        if list(X_df.columns) != expected_cols:
-            raise ModelArtifactError(
-                f"Feature ordering mismatch for {model_name} horizon {h}h."
-            )
+    def _run_24h_inference() -> tuple[list[tuple[int, datetime, float]], float]:
+        start_perf = time.perf_counter()
+        results: list[tuple[int, datetime, float]] = []
 
-        pred = float(entry.model.predict(X_df)[0])
-        if not math.isfinite(pred) or pred < 0.0:
-            raise ModelArtifactError(
-                f"Invalid prediction produced by {model_name} horizon {h}h: {pred}"
-            )
+        for h in HORIZONS:
+            if effective_cancel_check is not None and effective_cancel_check():
+                raise ClientDisconnectedError("Forecast request was cancelled by the client.")
 
-        target_hour = origin + timedelta(hours=h)
-        predictions.append((h, target_hour, pred))
+            entry = registry.get_model(model_name, h)
+            X_df = horizon_frames[h]
 
-    elapsed_ms = (time.perf_counter() - start_perf) * 1000.0
+            expected_cols = entry.metadata.get("feature_names")
+            if list(X_df.columns) != expected_cols:
+                del entry
+                raise ModelArtifactError(
+                    f"Feature ordering mismatch for {model_name} horizon {h}h."
+                )
+
+            pred = float(entry.model.predict(X_df)[0])
+            # Release local reference immediately so LRU eviction drops refcount to zero
+            del entry
+
+            if not math.isfinite(pred) or pred < 0.0:
+                raise ModelArtifactError(
+                    f"Invalid prediction produced by {model_name} horizon {h}h: {pred}"
+                )
+
+            target_hour = origin + timedelta(hours=h)
+            results.append((h, target_hour, pred))
+
+        return results, (time.perf_counter() - start_perf) * 1000.0
+
+    if model_name == "RandomForest":
+        with registry.rf_execution_slot(cancel_check=effective_cancel_check):
+            predictions, elapsed_ms = _run_24h_inference()
+    else:
+        predictions, elapsed_ms = _run_24h_inference()
+
+    if effective_cancel_check is not None and effective_cancel_check():
+        raise ClientDisconnectedError("Forecast request was cancelled by the client.")
 
     # Persist run + 24 points atomically in a single transaction
     run = ForecastRun(

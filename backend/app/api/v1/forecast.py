@@ -2,7 +2,8 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+import anyio
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
@@ -33,7 +34,8 @@ router = APIRouter(prefix="/forecast", tags=["Forecasts"])
     response_model=ForecastRunResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_forecast(
+async def create_forecast(
+    request: Request,
     payload: ForecastGenerateRequest,
     _rl: None = Depends(rate_limit_forecast),
     db: Session = Depends(get_db),
@@ -41,13 +43,24 @@ def create_forecast(
     current_user: User = Depends(get_current_user),
 ) -> ForecastRunResponse:
     """Generate and atomically persist a 24-hour forecast owned by the authenticated user."""
-    return generate_forecast(
-        db,
-        registry,
-        forecast_origin=payload.forecast_origin,
-        requested_model=payload.model,
-        user_id=current_user.id,
-    )
+
+    def _is_client_disconnected() -> bool:
+        try:
+            return bool(anyio.from_thread.run(request.is_disconnected))
+        except Exception:
+            return False
+
+    def _execute() -> ForecastRunResponse:
+        return generate_forecast(
+            db,
+            registry,
+            forecast_origin=payload.forecast_origin,
+            requested_model=payload.model,
+            user_id=current_user.id,
+            cancel_check=_is_client_disconnected,
+        )
+
+    return await anyio.to_thread.run_sync(_execute, abandon_on_cancel=False)
 
 
 @router.get("", response_model=ForecastRunListResponse)

@@ -3,6 +3,7 @@ import {
   COLD_START_REQUEST_TIMEOUT_MS,
   completeAuthenticatedSession,
   extractApiError,
+  FORECAST_REQUEST_TIMEOUT_MS,
   logoutSessionWithLock,
   refreshSessionWithLock,
 } from './client'
@@ -149,9 +150,26 @@ export const powerpulseApi = {
   },
 
   // Forecasts
-  async generateForecast(payload: ForecastGenerateRequest): Promise<ForecastRunResponse> {
+  async generateForecast(
+    payload: ForecastGenerateRequest,
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<ForecastRunResponse> {
     try {
-      const { data } = await apiClient.post<ForecastRunResponse>('/api/v1/forecast/generate', payload)
+      const resolvedTimeout =
+        options?.timeoutMs ??
+        (payload.model === 'RandomForest' ? FORECAST_REQUEST_TIMEOUT_MS : undefined)
+      const requestConfig =
+        resolvedTimeout !== undefined || options?.signal !== undefined
+          ? {
+              ...(resolvedTimeout !== undefined ? { timeout: resolvedTimeout } : {}),
+              ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            }
+          : undefined
+      const { data } = await apiClient.post<ForecastRunResponse>(
+        '/api/v1/forecast/generate',
+        payload,
+        requestConfig
+      )
       return data
     } catch (err) {
       throw extractApiError(err)

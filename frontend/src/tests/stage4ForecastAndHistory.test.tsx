@@ -7,7 +7,7 @@ import { EnergyForecastPage } from '../pages/EnergyForecastPage'
 import { ModelPerformancePage } from '../pages/ModelPerformancePage'
 import { ForecastHistoryPage } from '../pages/ForecastHistoryPage'
 import { powerpulseApi } from '../api/powerpulse'
-import { NormalizedApiError } from '../api/client'
+import { FORECAST_REQUEST_TIMEOUT_MS, NormalizedApiError } from '../api/client'
 import { addHoursNaive, formatKwh, formatUtcTimestamp } from '../utils/format'
 import type {
   ConsumptionRecord,
@@ -224,10 +224,13 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
 
       // 1. Auto selection + loading disabled state
       await user.click(screen.getByRole('button', { name: /generate forecast/i }))
-      expect(generateSpy).toHaveBeenLastCalledWith({
-        forecast_origin: '2010-11-26T20:00:00',
-        model: 'auto',
-      })
+      expect(generateSpy).toHaveBeenLastCalledWith(
+        {
+          forecast_origin: '2010-11-26T20:00:00',
+          model: 'auto',
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
       const loadingBtn = await screen.findByRole('button', { name: /generating 24h forecast/i })
       expect(loadingBtn).toBeDisabled()
 
@@ -255,10 +258,13 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
       await user.click(screen.getByRole('button', { name: /generate forecast/i }))
 
       expect(await screen.findByText('run-gb-2')).toBeInTheDocument()
-      expect(generateSpy).toHaveBeenLastCalledWith({
-        forecast_origin: '2010-08-15T12:00:00',
-        model: 'GradientBoosting',
-      })
+      expect(generateSpy).toHaveBeenLastCalledWith(
+        {
+          forecast_origin: '2010-08-15T12:00:00',
+          model: 'GradientBoosting',
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
 
       // 3. Val Split End preset + RandomForest selection
       await user.click(screen.getByRole('button', { name: /Val Split End \(2010-04-24 16:00\)/i }))
@@ -267,10 +273,16 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
       await user.click(screen.getByRole('button', { name: /generate forecast/i }))
 
       expect(await screen.findByText('run-rf-3')).toBeInTheDocument()
-      expect(generateSpy).toHaveBeenLastCalledWith({
-        forecast_origin: '2010-04-24T16:00:00',
-        model: 'RandomForest',
-      })
+      expect(generateSpy).toHaveBeenLastCalledWith(
+        {
+          forecast_origin: '2010-04-24T16:00:00',
+          model: 'RandomForest',
+        },
+        {
+          signal: expect.any(AbortSignal),
+          timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
+        }
+      )
       expect(screen.getAllByRole('row')).toHaveLength(25)
     })
 
@@ -316,6 +328,55 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
       expect(await screen.findByText('run-recovered')).toBeInTheDocument()
       expect(screen.queryByText('Forecast Generation Error')).not.toBeInTheDocument()
       expect(generateSpy).toHaveBeenCalledTimes(2)
+    })
+
+    it('supports cancelling an in-flight RandomForest forecast and surfaces 503 model_busy errors cleanly', async () => {
+      vi.spyOn(powerpulseApi, 'getConsumptionLatest').mockResolvedValue(LATEST_OBS)
+      vi.spyOn(powerpulseApi, 'getModelsInfo').mockResolvedValue(SAMPLE_MODELS_INFO)
+      vi.spyOn(powerpulseApi, 'getForecastHistory').mockResolvedValue({
+        total: 0,
+        limit: 1,
+        offset: 0,
+        items: [],
+      })
+
+      vi.spyOn(powerpulseApi, 'generateForecast')
+        .mockImplementationOnce(
+          (_payload, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                reject(new NormalizedApiError('Forecast request was cancelled.', 'request_cancelled'))
+              })
+            })
+        )
+        .mockRejectedValueOnce(
+          new NormalizedApiError(
+            'RandomForest forecasting is currently at capacity. Please retry shortly or select GradientBoosting.',
+            'model_busy',
+            503,
+            { retry_after_seconds: 15 },
+            15
+          )
+        )
+
+      const user = userEvent.setup()
+      renderWithRouter(
+        ['/forecast'],
+        <Routes>
+          <Route path="/forecast" element={<EnergyForecastPage />} />
+        </Routes>
+      )
+
+      const modelSelect = await screen.findByLabelText('ML Model Family')
+      await user.selectOptions(modelSelect, 'RandomForest')
+      await user.click(screen.getByRole('button', { name: /generate forecast/i }))
+
+      expect(await screen.findByText(/loads 24 ensemble trees sequentially/i)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: /cancel forecast request/i }))
+      expect(await screen.findByText('Code: request_cancelled')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: /generate forecast/i }))
+      expect(await screen.findByText('Code: model_busy')).toBeInTheDocument()
     })
 
     it('A. keeps GradientBoosting, RandomForest, and Auto enabled when both families are supported', async () => {
@@ -444,10 +505,16 @@ describe('Stage 4B: Forecasting, Model Evaluations & History Regression', () => 
 
       await user.click(screen.getByRole('button', { name: /generate forecast/i }))
       await waitFor(() => {
-        expect(generateSpy).toHaveBeenCalledWith({
-          forecast_origin: '2010-11-26T20:00:00',
-          model: 'auto',
-        })
+        expect(generateSpy).toHaveBeenCalledWith(
+          {
+            forecast_origin: '2010-11-26T20:00:00',
+            model: 'auto',
+          },
+          {
+            signal: expect.any(AbortSignal),
+            timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
+          }
+        )
       })
       expect(await screen.findByText('run-rf-auto')).toBeInTheDocument()
     })
