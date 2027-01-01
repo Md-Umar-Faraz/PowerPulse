@@ -1,7 +1,6 @@
 """Tests for Milestone 7 security hardening, rate limiting, proxy trust, CSRF, and observability."""
 
-import os
-import subprocess
+import re
 import time
 import uuid
 from pathlib import Path
@@ -149,6 +148,77 @@ def test_rate_limit_forecast_scoped_per_authenticated_user(seeded_engine) -> Non
             ).status_code
             == 201
         )
+
+
+def test_rate_limit_forecast_cancel_per_user_and_independent_of_generate(seeded_engine) -> None:
+    settings = _make_settings(
+        RATE_LIMIT_FORECAST_MAX=1,
+        RATE_LIMIT_FORECAST_CANCEL_MAX=2,
+        RATE_LIMIT_FORECAST_CANCEL_WINDOW_SECONDS=60,
+        RATE_LIMIT_REGISTER_MAX=10,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_sess(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        u1 = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"fcc_u1_{uuid.uuid4().hex[:6]}@powerpulse.local",
+                "full_name": "Cancel User 1",
+                "password": "UserPass123",
+            },
+        )
+        u2 = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"fcc_u2_{uuid.uuid4().hex[:6]}@powerpulse.local",
+                "full_name": "Cancel User 2",
+                "password": "UserPass123",
+            },
+        )
+        h1 = {"Authorization": f"Bearer {u1.json()['access_token']}"}
+        h2 = {"Authorization": f"Bearer {u2.json()['access_token']}"}
+
+        # Exhaust User 1's forecast_generate quota
+        assert (
+            client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+                headers=h1,
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "auto"},
+                headers=h1,
+            ).status_code
+            == 429
+        )
+
+        # Cancel quota is independent from generate quota: User 1 gets 2 allowed cancels
+        c1 = client.post("/api/v1/forecast/req-cancel-1/cancel", headers=h1)
+        assert c1.status_code == 200
+        assert c1.headers["X-RateLimit-Limit"] == "2"
+        assert c1.headers["X-RateLimit-Remaining"] == "1"
+
+        c2 = client.post("/api/v1/forecast/req-cancel-2/cancel", headers=h1)
+        assert c2.status_code == 200
+        assert c2.headers["X-RateLimit-Remaining"] == "0"
+
+        # Third cancel hits 429 with Retry-After and X-RateLimit-* headers preserved
+        c3 = client.post("/api/v1/forecast/req-cancel-3/cancel", headers=h1)
+        assert c3.status_code == 429
+        assert int(c3.headers["Retry-After"]) >= 1
+        assert c3.headers["X-RateLimit-Limit"] == "2"
+        assert c3.headers["X-RateLimit-Remaining"] == "0"
+
+        # User 2 is unaffected by User 1's cancel rate limit
+        c_u2 = client.post("/api/v1/forecast/req-cancel-u2/cancel", headers=h2)
+        assert c_u2.status_code == 200
+        assert c_u2.headers["X-RateLimit-Remaining"] == "1"
 
 
 def test_proxy_trust_prevents_xff_spoofing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -607,26 +677,27 @@ def test_backend_dockerfile_supports_dynamic_render_port_and_default_8000() -> N
     dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
     content = dockerfile_path.read_text(encoding="utf-8")
 
-    assert "--port ${PORT:-8000}" in content
-    assert "--host 0.0.0.0" in content
-    assert "--workers 1" in content
+    # Verify Uvicorn startup CMD and healthcheck directly without invoking a platform shell.
+    # Note: HEALTHCHECK's continuation line also begins with `CMD python -c ...`, so filter for the exec-form CMD.
+    cmd_lines = [line.strip() for line in content.splitlines() if line.strip().startswith("CMD [")]
+    assert len(cmd_lines) == 1
+    cmd_line = cmd_lines[0]
+
+    assert "exec uvicorn app.main:app" in cmd_line
+    assert "--host 0.0.0.0" in cmd_line
+    assert "--port ${PORT:-8000}" in cmd_line
+    assert "--workers 1" in cmd_line
     assert "os.getenv('PORT', '8000')" in content
 
-    # Verify shell expansion matches default 8000 and Render dynamic PORT
-    env_without_port = {k: v for k, v in os.environ.items() if k != "PORT"}
-    default_out = subprocess.check_output(
-        ["sh", "-c", "printf '%s' ${PORT:-8000}"],
-        env=env_without_port,
-        text=True,
-    )
-    assert default_out == "8000"
+    # Match POSIX parameter expansion syntax ${PORT:-8000} for both default and override semantics.
+    match = re.search(r"--port \$\{PORT:-([0-9]+)\}", cmd_line)
+    assert match is not None
+    default_port = match.group(1)
+    assert default_port == "8000"
+    assert int(default_port) == 8000
 
-    render_out = subprocess.check_output(
-        ["sh", "-c", "printf '%s' ${PORT:-8000}"],
-        env={**env_without_port, "PORT": "10000"},
-        text=True,
-    )
-    assert render_out == "10000"
+    # Ensure no hard-coded static port bypasses Render's dynamic PORT variable.
+    assert re.search(r"--port\s+[0-9]+(?:\s|\"|$)", cmd_line) is None
 
 
 def test_dockerfiles_and_nginx_template_support_seed_data_and_runtime_env() -> None:

@@ -870,14 +870,24 @@ def test_forecast_cancel_while_queued_cross_user_still_completes_and_auth_checks
                 )
             )
 
-            # Wait until coordinator registers queued_req_id and slot waiter enters queue
+            # Wait deterministically until coordinator has registered queued_req_id
+            # AND both the holder and the queued waiter have entered rf_execution_slot().
+            coordinator = app.state.forecast_coordinator
             deadline = __import__("time").monotonic() + 5.0
+            queued_ready = False
             while __import__("time").monotonic() < deadline:
+                with coordinator._lock:
+                    registered = any(rid == queued_req_id for (_, rid) in coordinator._executions)
                 with registry._rf_queue_lock:
                     in_flight = registry._rf_in_flight
-                if in_flight >= 1:
+                if registered and coordinator.stats()["active_count"] >= 1 and in_flight >= 2:
+                    queued_ready = True
                     break
-                __import__("time").sleep(0.05)
+                __import__("time").sleep(0.01)
+            assert queued_ready, (
+                f"Queued request {queued_req_id!r} was not registered and queued in RF slot within 5s "
+                f"(stats={coordinator.stats()}, in_flight={in_flight})."
+            )
 
             # User B tries to cancel User A's queued forecast -> ignored
             cross = client.post(f"/api/v1/forecast/{queued_req_id}/cancel", headers=headers_b)
@@ -1132,3 +1142,66 @@ def test_forecast_idempotency_deduplication_and_per_user_scoping(
         with Session(seeded_engine) as sess:
             runs_after = sess.scalar(select(func.count()).select_from(ForecastRun))
             assert runs_after == runs_before + 4
+
+
+def test_request_id_and_control_identifier_validation_aligned(seeded_engine) -> None:
+    """Middleware X-Request-ID and forecast control identifiers reject the same malformed values."""
+    settings = Settings(
+        DATA_PROCESSED_DIR=get_settings().DATA_PROCESSED_DIR,
+        ML_MODELS_DIR=get_settings().ML_MODELS_DIR,
+        PRELOAD_GRADIENT_BOOSTING=True,
+        RF_CACHE_MAX_SIZE=2,
+        RATE_LIMIT_FORECAST_MAX=20,
+        RATE_LIMIT_FORECAST_CANCEL_MAX=20,
+        RATE_LIMIT_REGISTER_MAX=20,
+    )
+    app = create_app(settings=settings, db_engine=seeded_engine)
+    app.dependency_overrides[get_db] = lambda: (yield from _yield_session(seeded_engine))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        headers_a = _register_and_get_headers(client, f"reqid_align_{uuid.uuid4().hex[:8]}@powerpulse.local")
+
+        # Valid frontend-style identifiers pass through middleware and endpoints identically
+        for valid_id in (str(uuid.uuid4()), f"req-{uuid.uuid4().hex[:8]}-abc"):
+            health_resp = client.get("/health/live", headers={"X-Request-ID": valid_id})
+            assert health_resp.status_code == 200
+            assert health_resp.headers["X-Request-ID"] == valid_id
+
+            cancel_resp = client.post(
+                f"/api/v1/forecast/{valid_id}/cancel",
+                headers={**headers_a, "X-Request-ID": valid_id},
+            )
+            assert cancel_resp.status_code == 200
+            assert cancel_resp.headers["X-Request-ID"] == valid_id
+
+        # Invalid identifiers (leading punctuation, path traversal '..', invalid chars, >64 chars)
+        # are replaced with a fresh UUID by middleware and rejected with 400/422 by forecast endpoints.
+        invalid_ids = (".leading-dot", "_leading-underscore", "-leading-dash", "abc..def", "a" * 65)
+        for bad_id in invalid_ids:
+            health_resp = client.get("/health/live", headers={"X-Request-ID": bad_id})
+            assert health_resp.status_code == 200
+            echoed = health_resp.headers["X-Request-ID"]
+            assert echoed != bad_id
+            uuid.UUID(echoed)  # must be a valid replacement UUID
+
+            gen_resp = client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting", "request_id": bad_id},
+                headers=headers_a,
+            )
+            assert gen_resp.status_code == 422
+
+            idem_resp = client.post(
+                "/api/v1/forecast/generate",
+                json={"forecast_origin": "2010-11-26T20:00:00", "model": "GradientBoosting"},
+                headers={**headers_a, "Idempotency-Key": bad_id},
+            )
+            assert idem_resp.status_code == 400
+            assert idem_resp.json()["error"]["code"] == "invalid_request_identifier"
+
+            cancel_resp = client.post(
+                f"/api/v1/forecast/{bad_id}/cancel",
+                headers=headers_a,
+            )
+            assert cancel_resp.status_code == 400
+            assert cancel_resp.json()["error"]["code"] == "invalid_request_identifier"

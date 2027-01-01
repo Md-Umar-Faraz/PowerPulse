@@ -2,7 +2,6 @@
 
 import logging
 import mimetypes
-import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -31,11 +30,10 @@ from app.core.rate_limit import (
 )
 from app.db.session import init_db
 from app.ml.model_registry import ModelRegistry
-from app.services.forecast_control import ForecastCoordinator
+from app.services.forecast_control import ForecastCoordinator, is_valid_control_identifier
 
 
 logger = logging.getLogger("powerpulse.api")
-_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SPA_CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -270,7 +268,7 @@ def create_app(
     @app.middleware("http")
     async def observability_and_security_headers(request: Request, call_next):
         incoming_id = request.headers.get("x-request-id", "").strip()
-        req_id = incoming_id if _REQUEST_ID_RE.match(incoming_id) else str(uuid.uuid4())
+        req_id = incoming_id if is_valid_control_identifier(incoming_id) else str(uuid.uuid4())
         request.state.request_id = req_id
         token = request_id_ctx.set(req_id)
 

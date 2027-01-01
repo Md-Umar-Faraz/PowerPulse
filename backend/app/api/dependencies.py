@@ -282,3 +282,28 @@ def rate_limit_forecast(
         reset_seconds=reset_sec,
         request=request,
     )
+
+
+def rate_limit_forecast_cancel(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
+) -> None:
+    """Enforce an independent per-user sliding-window limit on forecast cancel requests."""
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+    remaining, reset_sec = limiter.check_and_record(
+        scope="forecast_cancel",
+        key=f"user:{current_user.id}",
+        max_requests=settings.RATE_LIMIT_FORECAST_CANCEL_MAX,
+        window_seconds=settings.RATE_LIMIT_FORECAST_CANCEL_WINDOW_SECONDS,
+    )
+    apply_rate_limit_headers(
+        response,
+        limit=settings.RATE_LIMIT_FORECAST_CANCEL_MAX,
+        remaining=remaining,
+        reset_seconds=reset_sec,
+        request=request,
+    )

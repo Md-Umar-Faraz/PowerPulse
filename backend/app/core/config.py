@@ -113,6 +113,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_REFRESH_MAX: int = Field(default=30, ge=1, le=1000)
     RATE_LIMIT_FORECAST_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
     RATE_LIMIT_FORECAST_MAX: int = Field(default=20, ge=1, le=1000)
+    RATE_LIMIT_FORECAST_CANCEL_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_FORECAST_CANCEL_MAX: int = Field(default=60, ge=1, le=1000)
 
     # HTTP Security, Proxy Trust & Host Validation
     HTTPS_ENABLED: bool = False

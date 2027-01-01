@@ -38,10 +38,16 @@ _ACTIVE_STATES: frozenset[str] = frozenset({"active", "cancel_requested", "compl
 _TERMINAL_STATES: frozenset[str] = frozenset({"completed", "cancelled", "failed"})
 
 
+def is_valid_control_identifier(raw: str) -> bool:
+    """Return True iff `raw` is a safe 1-64 char URL-safe identifier with no leading punctuation or '..'."""
+    cleaned = raw.strip()
+    return bool(cleaned and ".." not in cleaned and _CONTROL_ID_RE.match(cleaned))
+
+
 def normalize_control_identifier(raw: str, *, field_name: str) -> str:
     """Validate and normalize a client-supplied request or idempotency identifier."""
     cleaned = raw.strip()
-    if not cleaned or ".." in cleaned or not _CONTROL_ID_RE.match(cleaned):
+    if not is_valid_control_identifier(cleaned):
         raise PowerPulseError(
             f"Invalid {field_name} format. Expected 1-64 URL-safe characters.",
             status_code=400,

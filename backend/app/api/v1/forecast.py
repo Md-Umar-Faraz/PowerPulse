@@ -11,6 +11,7 @@ from app.api.dependencies import (
     get_forecast_coordinator,
     get_model_registry,
     rate_limit_forecast,
+    rate_limit_forecast_cancel,
 )
 from app.core.exceptions import ClientDisconnectedError
 from app.db.models import User
@@ -103,6 +104,7 @@ async def create_forecast(
 @router.post("/{request_id}/cancel", response_model=ForecastCancelResponse)
 def cancel_forecast(
     request_id: str,
+    _rl: None = Depends(rate_limit_forecast_cancel),
     coordinator: ForecastCoordinator = Depends(get_forecast_coordinator),
     current_user: User = Depends(get_current_user),
 ) -> ForecastCancelResponse:
